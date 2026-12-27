@@ -6,7 +6,7 @@
 | --- | --- |
 | `/点歌 海滨小城` | 显示歌曲列表。点击歌名会把选歌指令填进输入框，发出后撤回原列表并发送语音。 |
 | `/点歌 id 3411268312` | 按网易云歌曲 ID 直接发送语音。 |
-| 分享网易云单曲卡片 | 显示歌名、歌手、专辑、时长和可复制的音频直链。点击「歌词」或「热评」按需查看。 |
+| 分享网易云单曲卡片 | 显示歌名和歌手，按可用信息补充专辑、时长和可复制的音频直链。点击「歌词」或「热评」按需查看。 |
 
 `/网易云点歌` 与 `/点歌` 等效。预填指令沿用机器人的命令前缀。纯数字按歌名搜索。只有发起人能选歌和翻页。新页发送并登记成功后，机器人撤回旧页并重新计时。翻页失败时，原页在有效期内仍可用。
 
@@ -14,7 +14,10 @@
 
 ## 安装
 
-在 QFlareBot 面板的「插件 → 从仓库安装」中粘贴 `clown145/qflarebot-plugin-music`，预检通过后确认安装。安装前请确认机器人已绑定 D1 并启用每分钟的 Cron 触发器。
+1. 确认框架已绑定 D1 并启用每分钟的 Cron 触发器。
+2. 打开面板「插件 → 添加插件 → 仓库链接」，在「插件源码」中粘贴 `clown145/qflarebot-plugin-music`。
+3. 点击「预检」，通过后点击「确认安装并构建」。构建上线后即可使用 `/点歌`。
+4. 要自动解析群里未 @ 机器人的分享，请群主将「机器人可获取的群聊消息范围」设为[获取群内全部消息](https://qflarebot.github.io/deploy-qq#_5-在群里打开权限)。
 
 ## 面板配置
 
@@ -29,15 +32,19 @@
 
 ## 运行条件
 
-- 机器人需要 QQ 自定义 Markdown 和语音消息能力。翻页、歌词和热评使用内嵌按钮。群内自动解析分享需要机器人能收到该群的卡片事件。
+- 机器人需要 QQ 自定义 Markdown 和语音消息能力。翻页、歌词和热评需要内嵌按钮及交互回调。
 - 插件声明 `net`、`db` 和 `recall` 权限。首次使用时自动建表，临时保存会话、发起人、查询词、候选歌曲 ID 和消息回执。撤回处理结束后清除记录。
 - 搜索、详情、歌词和热评来自网易云音乐。插件把歌曲 ID 交给 `api.qijieya.cn` 的 Meting 服务解析，保留直链签名。语音由 QQ 拉取音频地址，无需转码服务。音源可能过期或因歌曲权限不可用。
 
 ## 开发
 
-使用 Node.js 22.13 或更高版本。将本项目与 `QFlareBot` 放在同一目录下。在框架仓库构建 SDK 和插件工具后，进入本项目执行以下命令。
+使用 Node.js 22.13+ 和 pnpm 10。将插件与 [QFlareBot 源码](https://github.com/QFlareBot/QFlareBot)（v0.10.0 或更高版本）放在同一父目录下。从该父目录执行以下命令，先构建 SDK 和插件工具，再安装插件的开发依赖。
 
 ```sh
+cd QFlareBot
+pnpm install --frozen-lockfile --filter '@qqbot/plugin-cli...'
+pnpm --filter '@qqbot/plugin-cli...' build
+cd ../qflarebot-plugin-music
 npm ci
 npm run typecheck
 npm test
@@ -45,5 +52,9 @@ npm run sync
 ```
 
 `src/index.ts` 注册插件。`src/requests/` 处理搜索、列表、选歌和撤回，`src/cards/` 处理单曲分享、歌词和热评。两者共用 `src/netease.ts` 和 `src/markdown.ts`。修改插件声明后用 `npm run sync` 更新根目录的 `manifest.json`。
+
+面板的「模拟事件」可预览列表。模拟发送生成的消息 ID 不会写入 D1，后续选歌、翻页和自动撤回需在 QQ 会话中测试。
+
+[插件开发指南](https://qflarebot.github.io/plugin-guide) · [卡片匹配器](https://qflarebot.github.io/plugin-guide#卡片匹配器) · [调试 API 与远程 CLI](https://qflarebot.github.io/api)
 
 [MIT](./LICENSE)
