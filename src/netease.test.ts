@@ -22,7 +22,7 @@ describe('搜索诊断', () => {
       expect(await searchSongs('测试', 5, 0, { debug })).toEqual({ songs: [], hasNext: false })
       expect(debug).toHaveBeenLastCalledWith('网易云搜索响应', {
         status: 200, code: 200, limit: 6, offset: 0, received, parsed: 0,
-        songCount: result.songCount, body: JSON.stringify(payload),
+        songCount: result.songCount, resultType: 'object',
       })
     }
   })
@@ -33,17 +33,32 @@ describe('搜索诊断', () => {
     request.mockResolvedValueOnce(Response.json({ code: 200, result: { songs, songCount: 8 } }))
     await searchSongs('搜索内容', 1, 3, { debug })
     expect(debug).toHaveBeenCalledExactlyOnceWith('网易云搜索响应', {
-      status: 200, code: 200, limit: 2, offset: 3, received: 2, parsed: 1, songCount: 8,
+      status: 200, code: 200, limit: 2, offset: 3, received: 2, parsed: 1, songCount: 8, resultType: 'object',
     })
   })
 
-  it('保留 HTTP 成功时的业务错误码，限制响应片段长度', async () => {
+  it('记录字符串结果的格式和长度，省略原文', async () => {
     const debug = vi.fn()
-    request.mockResolvedValueOnce(Response.json({ code: 406, message: '操作频繁'.repeat(400) }))
+    const result = '123abc'.repeat(500)
+    request.mockResolvedValueOnce(Response.json({ code: 200, result }))
+    await searchSongs('测试', 5, 0, { debug })
+    expect(debug).toHaveBeenCalledExactlyOnceWith('网易云搜索响应', {
+      limit: 6, offset: 0, status: 200, code: 200, received: null, parsed: 0,
+      resultType: 'string', length: result.length, hex: true,
+    })
+  })
+
+  it('保留验证错误码和提示，省略临时令牌、签名与验证链接', async () => {
+    const debug = vi.fn()
+    request.mockResolvedValueOnce(Response.json({
+      code: -462, message: '请完成验证操作',
+      data: { verifyType: 40, verifyToken: 'private', params: { sign: 'private' }, url: 'https://example.org/?token=private' },
+    }))
     await expect(searchSongs('测试', 5, 0, { debug })).rejects.toThrow('网易云音乐请求失败')
-    const [, data] = debug.mock.calls[0]!
-    expect(data).toMatchObject({ status: 200, code: 406 })
-    expect(data.body).toHaveLength(1024)
+    expect(debug).toHaveBeenCalledExactlyOnceWith('网易云搜索响应', {
+      limit: 6, offset: 0, status: 200, code: -462, message: '请完成验证操作', verifyType: 40,
+      received: null, parsed: 0, resultType: 'undefined',
+    })
   })
 
   it('记录 HTTP 失败状态，不转发 HTML 正文', async () => {

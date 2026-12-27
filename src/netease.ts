@@ -81,6 +81,23 @@ function parseSong(value: unknown): Song | undefined {
   }
 }
 
+// 验证响应含临时令牌和签名链接，日志只取诊断所需的字段。
+function searchSummary({ code, message, msg, result, data }: Record<string, unknown>) {
+  const { verifyType } = record(data)
+  const { songs, songCount } = record(result)
+  const summary = {
+    code: typeof code === 'number' ? code : null,
+    message: (text(message) || text(msg)).slice(0, 160) || undefined,
+    verifyType: typeof verifyType === 'number' ? verifyType : undefined,
+    songCount: typeof songCount === 'number' ? songCount : undefined,
+    received: Array.isArray(songs) ? songs.length : null,
+  }
+  if (typeof result === 'string') {
+    return { ...summary, resultType: 'string', length: result.length, hex: /^[0-9a-f]+$/i.test(result) }
+  }
+  return { ...summary, resultType: result === null ? 'null' : Array.isArray(result) ? 'array' : typeof result }
+}
+
 export async function searchSongs(query: string, size: number, offset: number, logger?: Pick<Logger, 'debug'>) {
   const limit = size + 1
   const params = new URLSearchParams({ s: query, type: '1', limit: String(limit), offset: String(offset) })
@@ -101,11 +118,8 @@ export async function searchSongs(query: string, size: number, offset: number, l
   const { songs, songCount } = record(data.result)
   const items = Array.isArray(songs) ? songs : undefined
   const page = items?.slice(0, size).map(parseSong).filter(song => song !== undefined) ?? []
-  // 调试事件和正常消息共用日志。只在空页或业务错误时保留有限的响应片段。
   logger?.debug('网易云搜索响应', {
-    limit, offset, status: response.status, code: data.code, songCount,
-    received: items?.length ?? null, parsed: page.length,
-    ...(!page.length || data.code !== 200 ? { body: JSON.stringify(data).slice(0, 1024) } : {}),
+    limit, offset, status: response.status, ...searchSummary(data), parsed: page.length,
   })
   checkCode(data)
   if (!items) return { songs: [], hasNext: false }
