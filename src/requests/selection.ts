@@ -1,4 +1,4 @@
-import type { EventInput } from '@qqbot/sdk'
+import { isMessageEvent, type EventInput, type Middleware } from '@qqbot/sdk'
 import type { Config } from '../config.js'
 import { md } from '../markdown.js'
 import { fromBot } from '../sender.js'
@@ -22,22 +22,30 @@ export async function choose({ ctx, session }: EventInput<Config>, token: string
   return play(session, id, ctx.logger)
 }
 
-export async function selectNumber(input: EventInput<Config>) {
+// 正则规则的 block 是静态的。只有确认数字对应本人的列表后，才停止向聊天插件分发。
+export const selectNumber: Middleware<Config> = async (input, next) => {
   const { ctx, session } = input
-  if (!session.userId || session.addressedToOthers || fromBot(session) || session.card || session.attachments.length) return
+  if (!isMessageEvent(session.event) || !/^(?:[1-9]|10)$/.test(session.content)) return next()
+  if (session.scene !== 'group' && session.scene !== 'c2c') return next()
+  if (!session.userId || session.addressedToOthers || fromBot(session) || session.card || session.attachments.length) return next()
+
   let menu
   try {
     menu = await numberedMenu(ctx.db, session)
   } catch {
     ctx.logger.warn('读取序号选歌列表失败')
-    if (session.quote || session.atMe) return md(unavailable)
-    return
+    return next()
   }
-  if (!menu) return
+  if (!menu) {
+    ctx.logger.debug('序号未匹配到可选列表')
+    return next()
+  }
   const id = menu.songIds[Number(session.content) - 1]
-  if (!id) {
-    if (session.scene === 'group' && !session.atMe && !session.quote) return
-    return md(`请发送本页的歌曲序号（1–${menu.songIds.length}）。`)
+  if (!id && session.scene === 'group' && !session.atMe && !session.quote) return next()
+
+  const reply = id ? await choose(input, menu.token, id) : md(`请发送本页的歌曲序号（1–${menu.songIds.length}）。`)
+  if (reply) {
+    const sent = await session.reply(reply).catch(() => undefined)
+    if (!sent?.ok) ctx.logger.warn('发送选歌提示失败', { status: sent?.status, code: sent?.code })
   }
-  return choose(input, menu.token, id)
 }

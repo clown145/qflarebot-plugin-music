@@ -25,15 +25,7 @@
       ]
     }
   ],
-  "regex": [
-    {
-      "pattern": "^(?:[1-9]|10)$",
-      "scenes": [
-        "group",
-        "c2c"
-      ]
-    }
-  ],
+  "regex": [],
   "events": [],
   "buttons": [
     {
@@ -72,7 +64,7 @@
     }
   ],
   "routes": [],
-  "hasMiddleware": false,
+  "hasMiddleware": true,
   "services": [],
   "durableObjects": [],
   "cards": [

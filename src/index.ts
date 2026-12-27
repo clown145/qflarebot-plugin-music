@@ -29,7 +29,7 @@ export default definePlugin<Config>({
       handler: requestSong,
     },
   },
-  regex: [{ pattern: '^(?:[1-9]|10)$', scenes, handler: selectNumber }],
+  middleware: selectNumber,
   cards: [{ type: 'tuwen', tag: '网易云音乐', scenes, handler: shareSong }],
   buttons: {
     music_prev: { scenes, handler: turnPage(-1) },

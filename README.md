@@ -57,7 +57,9 @@ npm test
 npm run sync
 ```
 
-`src/index.ts` 注册插件。`src/requests/` 处理搜索、列表、选歌和撤回，`src/cards/` 处理单曲分享、歌词和热评。两者共用 `src/netease.ts` 和 `src/markdown.ts`。修改插件声明后用 `npm run sync` 更新根目录的 `manifest.json`。
+`src/index.ts` 注册插件。`src/requests/` 处理搜索、列表、选歌和撤回，`src/cards/` 处理单曲分享、歌词和热评。两者共用 `src/netease.ts`、`src/audio.ts` 和 `src/markdown.ts`。修改插件声明后用 `npm run sync` 更新根目录的 `manifest.json`。
+
+序号选歌使用中间件。框架每次分发都会加载插件，只有群聊或单聊中的 1–10 序号才会查询列表。匹配到本人的列表时中间件处理选歌并结束分发，避免聊天插件重复回复。其他消息继续分发。
 
 面板的「模拟事件」可预览列表。模拟发送生成的消息 ID 不写入 D1，无法用来测试后续选歌和翻页。
 
