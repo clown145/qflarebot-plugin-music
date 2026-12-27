@@ -35,11 +35,14 @@ export async function songIdFromCard(card: Card): Promise<string | undefined> {
     // 网页版的 /#/song?id=… 把路径和参数都放在了片段中。
     const route = url.pathname === '/' ? url.hash.slice(1) : url.pathname + url.search
     const query = route.indexOf('?')
-    if (query < 0) return
-    const path = route.slice(0, query).replace(/\/$/, '')
-    if (!SONG_PATHS.has(path)) return
-    const ids = new URLSearchParams(route.slice(query + 1)).getAll('id')
-    if (ids.length !== 1 || !ids[0]) return
+    const path = (query < 0 ? route : route.slice(0, query)).replace(/\/$/, '')
+    const ids = query < 0 ? [] : new URLSearchParams(route.slice(query + 1)).getAll('id')
+    const pathId = /^\/(?:m\/)?song\/(\d+)$/.exec(path)?.[1]
+    if (pathId) {
+      if (ids.length > 1 || (ids.length === 1 && ids[0] !== pathId)) return
+      return SONG_ID.test(pathId) ? pathId : undefined
+    }
+    if (!SONG_PATHS.has(path) || ids.length !== 1 || !ids[0]) return
     const id = path === OUTER_PATH ? ids[0].replace(/\.mp3$/, '') : ids[0]
     if (SONG_ID.test(id)) return id
   } catch {

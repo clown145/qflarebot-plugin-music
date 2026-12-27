@@ -4,6 +4,7 @@ import { extra } from './cards/extras.js'
 import { sweep } from './requests/recall.js'
 import { install } from './requests/store.js'
 import { requestSong, turnPage } from './requests/search.js'
+import { selectNumber } from './requests/selection.js'
 import { shareSong } from './cards/share.js'
 
 const scenes: Scene[] = ['group', 'c2c']
@@ -28,6 +29,7 @@ export default definePlugin<Config>({
       handler: requestSong,
     },
   },
+  regex: [{ pattern: '^(?:[1-9]|10)$', scenes, handler: selectNumber }],
   cards: [{ type: 'tuwen', tag: '网易云音乐', scenes, handler: shareSong }],
   buttons: {
     music_prev: { scenes, handler: turnPage(-1) },

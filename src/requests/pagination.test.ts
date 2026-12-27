@@ -71,7 +71,7 @@ describe('翻页', () => {
     expect(resolve).toHaveBeenCalledOnce()
   })
 
-  it('换页时原页被选中，只清理未生效的新消息', async () => {
+  it('搜索期间原页被选中，搜索结束后不再发新列表', async () => {
     const { send, search, turn, resolve, rows, ctx } = await fixture()
     const { token, choices } = listView(await send('曲目'))
     search.mockImplementationOnce(async () => {
@@ -80,8 +80,61 @@ describe('翻页', () => {
     })
     const { session } = await turn(token)
     await ctx.flushWaitUntil()
-    expect(session.recalled).toEqual(['mock-msg'])
+    expect(session.replies).toEqual([{ markdown: { content: expect.stringContaining('失效') } }])
+    expect(session.recalled).toEqual([])
     expect(await rows()).toEqual([])
     expect(resolve).toHaveBeenCalledOnce()
+  })
+
+  it('翻页搜索因 -462 重试跨过截止时间，不发送已失效的下一页', async () => {
+    const { send, turn, search, rows } = await fixture()
+    const { token } = listView(await send('曲目'))
+    search.mockRestore()
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ code: -462 }))
+      .mockResolvedValueOnce(Response.json({ code: 200, result: { songs: [{ id: 200, name: '新曲' }] } }))
+    vi.advanceTimersByTime(59_500)
+    const pending = turn(token)
+    await vi.advanceTimersByTimeAsync(1000)
+    const { session } = await pending
+    expect(session.replies).toEqual([{ markdown: { content: expect.stringContaining('失效') } }])
+    expect(session.recalled).toEqual([])
+    expect(await rows()).toHaveLength(1)
+  })
+
+  it('三次同时翻页只发一张新列表，旧页只撤回一次', async () => {
+    const { send, turn, recall, rows, ctx } = await fixture()
+    const { token } = listView(await send('曲目'))
+    const clicks = await Promise.all([turn(token), turn(token), turn(token)])
+    await ctx.flushWaitUntil()
+    const messages = clicks.flatMap(({ session }) => session.replies)
+    expect(messages.filter(msg => typeof msg !== 'string' && msg.markdown?.content?.includes('第 2 页'))).toHaveLength(1)
+    expect(clicks.flatMap(({ session }) => session.recalled)).toEqual([])
+    expect(recall).toHaveBeenCalledOnce()
+    expect(await rows()).toHaveLength(1)
+  })
+
+  it('发出新页后原页过期，未登记的新页撤回失败也有独立补偿任务', async () => {
+    const { send, ctx, recall, rows, tick } = await fixture()
+    const { token } = listView(await send('曲目'))
+    const session = createMockSession({ userId: 'owner', targetId: 'group', interaction: { buttonData: token } })
+    vi.advanceTimersByTime(59_500)
+    vi.spyOn(session, 'reply').mockImplementation(async () => {
+      vi.advanceTimersByTime(1000)
+      return { ok: true, status: 200, raw: {}, messageId: 'late' }
+    })
+    const direct = vi.spyOn(session, 'recall').mockResolvedValue(false)
+    recall.mockResolvedValueOnce(false)
+    await turnPage(1)({ session, ctx, interaction: session.interaction!, buttonId: 'music_next', buttonData: token })
+    expect(direct).toHaveBeenCalledExactlyOnceWith('late')
+    expect(await rows()).toMatchObject([{ message_id: 'mock-msg' }, { message_id: 'late', menu: null }])
+    await vi.advanceTimersByTimeAsync(5000)
+    await ctx.flushWaitUntil()
+    expect(recall).toHaveBeenCalledExactlyOnceWith({ scene: 'group', id: 'group' }, 'late')
+    await tick()
+    vi.advanceTimersByTime(55_000)
+    await tick()
+    expect(recall.mock.calls.map(([, id]) => id)).toEqual(['late', 'mock-msg', 'late'])
+    expect(await rows()).toEqual([])
   })
 })

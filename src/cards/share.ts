@@ -1,13 +1,9 @@
-import { button, keyboard, type CardInput, type Session } from '@qqbot/sdk'
+import { button, keyboard, type CardInput } from '@qqbot/sdk'
 import { songIdFromCard } from './card.js'
+import { resolveAudio } from '../audio.js'
 import { bytes, markdownText, MAX_BYTES, sendMarkdown } from '../markdown.js'
-import { audioUrl, songDetail, type Song } from '../netease.js'
-
-function fromBot(session: Session): boolean {
-  if (session.userId && session.userId === session.botId) return true
-  const raw = session.raw as { author?: { bot?: boolean; id?: string } } | null
-  return raw?.author?.bot === true || Boolean(session.botId && raw?.author?.id === session.botId)
-}
+import { songDetail, type Song } from '../netease.js'
+import { fromBot } from '../sender.js'
 
 function trackInfo(song: Song): string {
   const lines = [`## ${markdownText(song.title)}`, markdownText(song.artist)]
@@ -27,18 +23,19 @@ export async function shareSong({ card, session, ctx }: CardInput) {
   if (!id) return
 
   // 元数据接口和直链接口独立，任一失败都保留另一边的结果。
-  const [detail, url] = await Promise.all([
+  const [detail, source] = await Promise.all([
     songDetail(id).catch(() => undefined),
-    audioUrl(id).catch(() => undefined),
+    resolveAudio(id, ctx.logger),
   ])
   const { title, desc } = card.fields
-  const song = detail ?? {
+  const song = {
+    ...detail,
     id,
-    title: typeof title === 'string' && title.trim() ? title : '网易云单曲 ' + id,
-    artist: typeof desc === 'string' && desc.trim() ? desc : '未知歌手',
+    title: detail?.title || (typeof title === 'string' && title.trim()) || '网易云单曲 ' + id,
+    artist: detail?.artist || (typeof desc === 'string' && desc.trim()) || '未知歌手',
   }
   const info = trackInfo(song)
-  const link = url ? ['音频直链', '```', url, '```'].join('\n') : '暂时没有可用的音频直链。'
+  const link = 'url' in source ? ['音频直链', '```', source.url, '```'].join('\n') : source.message
   const actions = keyboard([[
     button.callback('歌词', id, { id: 'music_lyrics' }),
     button.callback('热评', id, { id: 'music_comments' }),

@@ -62,12 +62,12 @@ function isMediaUrl(url: URL): boolean {
   return (url.protocol === 'https:' || url.protocol === 'http:') && url.hostname.endsWith('.music.126.net')
 }
 
-function parseSong(value: unknown): Song | undefined {
+function songMetadata(value: unknown): Song | undefined {
   const song = record(value)
   const id = Number.isSafeInteger(song.id) ? String(song.id) : text(song.id)
   const aliases = song.alia ?? song.alias
   const title = text(song.name) || (Array.isArray(aliases) ? aliases.map(text).find(Boolean) : undefined)
-  if (!SONG_ID.test(id) || !title) return
+  if (!SONG_ID.test(id)) return
 
   const artists = song.ar ?? song.artists
   const artist = Array.isArray(artists) ? artists.map(a => text(record(a).name)).filter(Boolean).join(' / ') : ''
@@ -75,11 +75,18 @@ function parseSong(value: unknown): Song | undefined {
   const duration = song.dt ?? song.duration
   return {
     id,
-    title,
-    artist: artist || '未知歌手',
+    title: title ?? '',
+    artist,
     album: text(album.name) || undefined,
     durationMs: typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : undefined,
   }
+}
+
+// 搜索需要可显示的曲名。卡片详情允许缺字段，由分享卡片补足。
+function parseSong(value: unknown): Song | undefined {
+  const song = songMetadata(value)
+  if (!song?.title) return
+  return song.artist ? song : { ...song, artist: '未知歌手' }
 }
 
 // 验证响应含临时令牌和签名链接，日志只取诊断所需的字段。
@@ -103,17 +110,35 @@ function searchSummary({ code, message, msg, result, data }: Record<string, unkn
 export class SearchError extends Error {}
 
 type SearchLogger = Pick<Logger, 'debug'>
+const PROBE_TIMEOUT_MS = 2500
+
+interface SearchInput {
+  query: string
+  limit: number
+  offset: number
+  logger?: SearchLogger
+}
 
 export async function searchSongs(query: string, limit: number, offset: number, logger?: SearchLogger) {
-  // cloudsearch 的 offset 必须与每页请求量对齐，多取一首会导致跨页重复。
-  const params = new URLSearchParams({ s: query, type: '1', offset: String(offset), limit: String(limit) })
-  const url = `${MUSIC}/api/cloudsearch/pc?${params}`
-  const first = await searchOnce(url, limit, offset, logger)
+  const input = { query, limit, offset, logger }
+  const { songs, full, total } = await searchPage(input)
+  const nextOffset = offset + limit
+  if (!full) return { songs, hasNext: false }
+  if (total > nextOffset) return { songs, hasNext: true }
+
+  // 满页时 songCount 可能低估总数。只按原页长探测一次，失败或重复末页都保留本页。
+  const next = await searchOnce({ ...input, offset: nextOffset }, 'probe').catch(() => null)
+  const current = new Set(songs.map(song => song.id))
+  return { songs, hasNext: next?.songs.some(song => !current.has(song.id)) ?? false }
+}
+
+async function searchPage(input: SearchInput) {
+  const first = await searchOnce(input)
   if (first) return first
 
-  logger?.debug('网易云搜索要求验证，准备重试一次', { code: -462, delayMs: SEARCH_RETRY_MS })
+  input.logger?.debug('网易云搜索要求验证，准备重试一次', { code: -462, delayMs: SEARCH_RETRY_MS })
   await new Promise<void>(resolve => setTimeout(resolve, SEARCH_RETRY_MS))
-  const retry = await searchOnce(url, limit, offset, logger).catch((error: unknown) => {
+  const retry = await searchOnce(input).catch((error: unknown) => {
     const reason = error instanceof SearchError ? error.message : '网易云搜索请求失败'
     throw new SearchError(`网易云要求验证（-462），自动重试 1 次后仍失败。\n${reason}`)
   })
@@ -122,15 +147,18 @@ export async function searchSongs(query: string, limit: number, offset: number, 
 }
 
 // 仅业务码 -462 返回 null，正常空页和其他错误都不重试。
-async function searchOnce(url: string, limit: number, offset: number, logger?: SearchLogger) {
-  const signal = AbortSignal.timeout(TIMEOUT_MS)
+async function searchOnce({ query, limit, offset, logger }: SearchInput, mode: 'page' | 'probe' = 'page') {
+  // cloudsearch 的 offset 必须与每页请求量对齐，多取一首会导致跨页重复。
+  const params = new URLSearchParams({ s: query, type: '1', offset: String(offset), limit: String(limit) })
+  const signal = AbortSignal.timeout(mode === 'probe' ? PROBE_TIMEOUT_MS : TIMEOUT_MS)
+  const label = mode === 'probe' ? '网易云下一页探测' : '网易云搜索'
   let response: Response | undefined
   let data: Record<string, unknown>
   try {
-    response = await request(url, signal)
+    response = await request(`${MUSIC}/api/cloudsearch/pc?${params}`, signal)
     data = record(await readJson(response))
   } catch {
-    logger?.debug('网易云搜索请求失败', {
+    logger?.debug(`${label}请求失败`, {
       limit, offset, status: response?.status, contentType: response?.headers.get('content-type'),
       reason: signal.aborted ? '超时' : response ? '响应不可用' : '网络错误',
     })
@@ -143,7 +171,7 @@ async function searchOnce(url: string, limit: number, offset: number, logger?: S
   const { songs, songCount } = record(data.result)
   const items = Array.isArray(songs) ? songs : undefined
   const page = items?.slice(0, limit).map(parseSong).filter(song => song !== undefined) ?? []
-  logger?.debug('网易云搜索响应', {
+  logger?.debug(`${label}响应`, {
     limit, offset, status: response.status, ...searchSummary(data), parsed: page.length,
   })
   if (data.code === -462) return null
@@ -152,20 +180,17 @@ async function searchOnce(url: string, limit: number, offset: number, logger?: S
     if (typeof data.code === 'number') throw new SearchError(`网易云搜索失败（错误码 ${data.code}）`)
     throw new SearchError('网易云搜索响应格式异常')
   }
-  if (!items) {
-    if (songCount === 0 && songs == null) return { songs: [], hasNext: false }
-    throw new SearchError('网易云搜索响应格式异常')
-  }
+  if (!items && !(songCount === 0 && songs == null)) throw new SearchError('网易云搜索响应格式异常')
+  if (items?.length && !page.length) throw new SearchError('网易云返回的歌曲信息无法解析')
 
-  const hasNext = items.length >= limit && typeof songCount === 'number'
-    && Number.isSafeInteger(songCount) && songCount > offset + limit
-  return { songs: page, hasNext }
+  const total = typeof songCount === 'number' && Number.isSafeInteger(songCount) ? songCount : 0
+  return { songs: page, full: (items?.length ?? 0) >= limit, total }
 }
 
 export async function songDetail(id: string): Promise<Song | undefined> {
   if (!SONG_ID.test(id)) return
   const { songs } = await api(`song/detail?id=${id}&ids=[${id}]`)
-  if (Array.isArray(songs)) return songs.map(parseSong).find(song => song?.id === id)
+  if (Array.isArray(songs)) return songs.map(songMetadata).find(song => song?.id === id)
 }
 
 export async function lyrics(id: string): Promise<string | undefined> {
@@ -207,20 +232,37 @@ function isRedirector(url: URL, id: string): boolean {
     && url.searchParams.getAll('server').every(server => server === 'netease')
 }
 
+export class AudioError extends Error {
+  constructor(readonly reason: 'mismatch' | 'invalid' | 'service', readonly status?: number) {
+    super('音源解析失败')
+  }
+}
+
 export async function audioUrl(id: string): Promise<string | undefined> {
   if (!SONG_ID.test(id)) return
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const endpoint = `${METING}?server=netease&type=song&id=${id}`
-  const data = await readJson(await request(endpoint, signal))
+  const response = await request(endpoint, signal)
+  const data = await readJson(response).catch(() => {
+    throw new AudioError(response.ok ? 'invalid' : 'service', response.status)
+  })
+  if (Array.isArray(data) && !data.length) return
   const song = record(Array.isArray(data) ? data[0] : data)
-  if (song.id != null && String(song.id) !== id) return
+  if (song.error) throw new AudioError('service')
+  if (song.id != null) {
+    const actual = Number.isSafeInteger(song.id) ? String(song.id) : text(song.id)
+    if (actual !== id) throw new AudioError('mismatch')
+  }
+  if (song.url === null || (typeof song.url === 'string' && !song.url.trim())) return
   let url = parseUrl(text(song.url), endpoint)
+  if (!url || (!isMediaUrl(url) && !isRedirector(url, id))) throw new AudioError('invalid')
   // 只解析中间服务的跳转。保留签名查询串，到达媒体域名后不再请求。
   for (let hop = 0; url; hop++) {
     if (isMediaUrl(url)) return url.href
     if (hop >= 2 || !isRedirector(url, id)) return
     const response = await request(url.href, signal)
     void response.body?.cancel().catch(() => {})
+    if (response.status >= 400) throw new AudioError('service', response.status)
     if (![301, 302, 303, 307, 308].includes(response.status)) return
     url = parseUrl(response.headers.get('location') ?? '', url.href)
   }

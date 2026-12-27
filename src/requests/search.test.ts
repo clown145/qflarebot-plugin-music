@@ -79,6 +79,19 @@ describe('点歌列表', () => {
     expect(session.recalled).toEqual(['mock-msg'])
   })
 
+  it('首次登记失败且 QQ 拒绝撤回时，保存只可撤回的回执并在 5 秒后补试', async () => {
+    const { ctx, rows, recall } = await fixture()
+    vi.spyOn(ctx.db, 'run').mockRejectedValueOnce(new Error('offline'))
+    const session = createMockSession()
+    vi.spyOn(session, 'recall').mockResolvedValueOnce(false)
+    await requestSong({ ctx, session, command: '点歌', argText: '歌曲', args: ['歌曲'] })
+    expect(await rows()).toMatchObject([{ menu: null, message_id: 'mock-msg' }])
+    await vi.advanceTimersByTimeAsync(5000)
+    await ctx.flushWaitUntil()
+    expect(recall).toHaveBeenCalledExactlyOnceWith({ scene: session.scene, id: session.targetId }, 'mock-msg')
+    expect(await rows()).toEqual([])
+  })
+
   it('长标题、引号和伪造的标签不能截断或追加可点击指令', async () => {
     const { send, search } = await fixture({ pageSize: 10 })
     const injected = '" /><qqbot-cmd-input text="x" />' + '长歌名'.repeat(50)
@@ -99,5 +112,26 @@ describe('点歌列表', () => {
     await send('id 3411268312')
     expect(search).toHaveBeenCalledOnce()
     expect(resolve).toHaveBeenCalledExactlyOnceWith('3411268312')
+  })
+
+  it.each(['id 0', 'id abc', 'id 12 34', '选 3411268312', '选 100 bad'])('参数错误时提示用法，不拿「%s」去搜索', async input => {
+    const { send, search, resolve } = await fixture()
+    const result = await send(input)
+    expect(result.replies).toEqual([{ markdown: { content: expect.stringMatching(/歌曲 ID|选歌指令/) } }])
+    expect(search).not.toHaveBeenCalled()
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it.each(['选 一首 歌', '选 我 周杰伦', '🎵'.repeat(120)])('可搜索含空格的歌名或 120 个 Unicode 字符', async query => {
+    const { ctx, send, search } = await fixture()
+    await send(query)
+    expect(search).toHaveBeenCalledExactlyOnceWith(query, 5, 0, ctx.logger)
+  })
+
+  it('第 121 个字符超出搜索上限', async () => {
+    const { send, search } = await fixture()
+    const session = await send('🎵'.repeat(121))
+    expect(session.replies).toEqual([{ markdown: { content: expect.stringContaining('120 字') } }])
+    expect(search).not.toHaveBeenCalled()
   })
 })

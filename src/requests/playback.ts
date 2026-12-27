@@ -1,11 +1,14 @@
-import type { Session } from '@qqbot/sdk'
+import type { Logger, Session } from '@qqbot/sdk'
+import { resolveAudio } from '../audio.js'
 import { md } from '../markdown.js'
-import { audioUrl } from '../netease.js'
 
-export async function play(session: Session, id: string) {
-  const url = await audioUrl(id).catch(() => undefined)
-  if (!url) return md('暂时没有这首歌的可用音源。')
+export async function play(session: Session, id: string, logger?: Pick<Logger, 'warn'>) {
+  const source = await resolveAudio(id, logger)
+  if ('message' in source) return md(source.message)
 
-  const sent = await session.reply({ media: { type: 'voice', url } })
-  if (!sent.ok) return md('语音发送失败，请稍后再试。')
+  const sent = await session.reply({ media: { type: 'voice', url: source.url } }).catch(() => undefined)
+  if (!sent?.ok) {
+    logger?.warn('网易云语音发送失败', { status: sent?.status, code: sent?.code })
+    return md('语音发送失败，请稍后再试。')
+  }
 }

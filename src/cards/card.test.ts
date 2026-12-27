@@ -21,6 +21,10 @@ describe('网易云单曲卡片', () => {
     'https://y.music.163.com/m/song?id=3411268312&userid=123&dlt=0846',
     'https://music.163.com/song?share=qq&amp;id=3411268312',
     'https://music.163.com/#/song?id=3411268312',
+    'https://y.music.163.com/m/song/3411268312/',
+    'https://music.163.com/song/3411268312?userid=123',
+    'https://music.163.com/#/song/3411268312/',
+    'https://music.163.com/song/3411268312/?id=3411268312',
     'https://music.163.com/song/media/outer/url?id=3411268312.mp3',
   ])('从 %s 读取单曲 ID', async url => {
     expect(await songIdFromCard(share(url))).toBe('3411268312')
@@ -37,6 +41,12 @@ describe('网易云单曲卡片', () => {
     'https://music.163.com/song?id=123.mp3',
     'https://music.163.com/song/media/outer/url?id=123.mp3.mp3',
     'https://music.163.com/song?id=123&id=456',
+    'https://music.163.com/m/song/123/?id=456',
+    'https://music.163.com/song/123?id=123&id=123',
+    'https://music.163.com/m/song/0/',
+    'https://music.163.com/m/song/123/extra',
+    'https://music.163.com/album/123/',
+    'https://music.163.com/playlist/123/',
     'https://163cn.tv.evil.test/abc',
     'https://163cn.tv/abc/def',
     'https://163cn.tv:8080/abc',
@@ -47,6 +57,7 @@ describe('网易云单曲卡片', () => {
 
   it.each([
     ['https://y.music.163.com/m/song?id=123', '123'],
+    ['https://music.163.com/song/123/', '123'],
     ['https://163cn.tv/next', undefined],
     ['https://evil.test/song?id=123', undefined],
     ['https://music.163.com/album?id=123', undefined],

@@ -48,19 +48,26 @@ describe('选歌有效期与撤回', () => {
     expect(await rows()).toEqual([])
   })
 
-  it('快到期时已发出的撤回不阻塞语音，也不与定时撤回并发', async () => {
+  it('第 59 秒选歌不阻塞语音，跨到期时间的撤回由原请求重试，定时任务不抢占', async () => {
     const { send, ctx, recall, resolve, tick, rows } = await fixture()
     const { choices } = listView(await send('曲目'))
     vi.advanceTimersByTime(59_000)
     const pending = Promise.withResolvers<boolean>()
     recall.mockReturnValueOnce(pending.promise)
     await send(choices[0]!)
+    expect(recall).toHaveBeenCalledOnce()
     expect(resolve).toHaveBeenCalledOnce()
-    vi.advanceTimersByTime(1000)
+    vi.advanceTimersByTime(1500)
     await tick()
     expect(recall).toHaveBeenCalledOnce()
-    pending.resolve(true)
+    expect(await rows()).toMatchObject([{ menu: null, expires_at: 160_000 }])
+    vi.advanceTimersByTime(500)
+    pending.resolve(false)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(recall).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
     await ctx.flushWaitUntil()
+    expect(recall).toHaveBeenCalledTimes(2)
     expect(await rows()).toEqual([])
   })
 
@@ -76,8 +83,32 @@ describe('选歌有效期与撤回', () => {
     expect(await rows()).toEqual([])
   })
 
-  it('停用积压的超时记录不占用当前可撤回的名额', async () => {
+  it('一次定时任务可以跨批撤回 22 个群的列表，每张恰好一次', async () => {
+    const { send, tick, recall, rows } = await fixture()
+    const groups = Array.from({ length: 22 }, (_, i) => `group-${i}`)
+    for (const group of groups) await send('曲目', 'owner', group)
+    vi.advanceTimersByTime(60_000)
+    await tick()
+    expect(recall.mock.calls.map(([target]) => target.id).sort()).toEqual(groups.sort())
+    expect(await rows()).toEqual([])
+  })
+
+  it('撤回窗口只剩 700 毫秒时，8 张列表都在慢请求返回前发起撤回', async () => {
+    const { send, tick, recall, rows } = await fixture()
+    for (let i = 0; i < 8; i++) await send('曲目', 'owner', `group-${i}`)
+    vi.advanceTimersByTime(119_300)
+    recall.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(true), 1000)))
+    const pending = tick()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(recall).toHaveBeenCalledTimes(8)
+    await vi.advanceTimersByTimeAsync(300)
+    await pending
+    expect(await rows()).toEqual([])
+  })
+
+  it('已超窗的记录按数量记入日志，不占用当前可撤回的名额', async () => {
     const { send, ctx, tick, recall, rows } = await fixture()
+    const warn = vi.spyOn(ctx.logger, 'warn')
     for (let i = 0; i < 20; i++) await send('旧曲')
     await ctx.db.run('UPDATE {lists} SET message_id = ?', 'obsolete')
     vi.advanceTimersByTime(61_000)
@@ -85,6 +116,7 @@ describe('选歌有效期与撤回', () => {
     vi.advanceTimersByTime(60_000)
     await tick()
     expect(recall).toHaveBeenCalledExactlyOnceWith({ scene: 'group', id: 'group' }, 'mock-msg')
+    expect(warn).toHaveBeenCalledWith('列表已超过撤回时限', { count: 20 })
     expect(await rows()).toEqual([])
   })
 

@@ -25,7 +25,15 @@
       ]
     }
   ],
-  "regex": [],
+  "regex": [
+    {
+      "pattern": "^(?:[1-9]|10)$",
+      "scenes": [
+        "group",
+        "c2c"
+      ]
+    }
+  ],
   "events": [],
   "buttons": [
     {

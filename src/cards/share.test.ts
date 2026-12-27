@@ -24,7 +24,10 @@ async function share(session = incoming(), ctx = createMockContext(plugin)) {
   return session.replies
 }
 
-afterEach(() => { vi.restoreAllMocks() })
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 describe('分享单曲', () => {
   it('从单曲 ID 取详情，原样保留链接的签名，只发一条带歌词和热评的 Markdown', async () => {
@@ -56,6 +59,32 @@ describe('分享单曲', () => {
       markdown: { content: expect.stringContaining(fields.title + '\n' + fields.desc) },
     })
     expect(replies[0]).toMatchObject({ markdown: { content: expect.stringContaining(url) } })
+  })
+
+  it.each([
+    { name: '详情曲名', artists: [], expected: '详情曲名\n' + fields.desc },
+    { name: ' ', artists: [{ name: '详情歌手' }], expected: fields.title + '\n详情歌手' },
+  ])('只用卡片补充详情缺失的字段，保留专辑、时长与直链（$expected）', async ({ name, artists, expected }) => {
+    const song = { id, name, artists, album: { name: '专辑' }, duration: 180000 }
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ code: 200, songs: [song] })))
+    vi.spyOn(music, 'audioUrl').mockResolvedValue(url)
+    const replies = await share()
+    expect(replies[0]).toMatchObject({
+      markdown: { content: expect.stringContaining(expected + '\n> 《专辑》 · 3:00\n\n音频直链') },
+    })
+  })
+
+  it('音源歌曲不匹配时保留歌曲信息和按钮，不展示错误链接', async () => {
+    vi.spyOn(music, 'songDetail').mockResolvedValue(undefined)
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json([{ id: 7, url }])))
+    const ctx = createMockContext(plugin)
+    const warn = vi.spyOn(ctx.logger, 'warn')
+    const replies = await share(incoming(), ctx)
+    expect(replies[0]).toMatchObject({
+      markdown: { content: '## ' + fields.title + '\n' + fields.desc + '\n\n音源服务返回的歌曲与所选歌曲不符。' },
+      keyboard: expect.anything(),
+    })
+    expect(warn).toHaveBeenCalledExactlyOnceWith('网易云音源解析失败', { reason: 'mismatch' })
   })
 
   it('自己和其他机器人发出的卡片不请求接口', async () => {
@@ -99,6 +128,14 @@ describe('分享单曲', () => {
 })
 
 describe('卡片附加信息', () => {
+  it('移除 LRC 头与多个时间戳，保留方括号内的分唱和歌词', async () => {
+    vi.spyOn(music, 'lyrics').mockResolvedValue(
+      '[ar:歌手]\r\n[Ti:歌名]\n[offset:-100]\n [00:01.00][01:02.300][合] 今夜\n[01:12][间奏]',
+    )
+    const { session } = await runButton(plugin, 'music_lyrics', id)
+    expect(session.replies).toEqual([{ markdown: { content: '## 歌词\n\\[合\\] 今夜\n\\[间奏\\]' } }])
+  })
+
   it('按需加载歌词，去掉时间戳并控制每条长度与总回复数', async () => {
     vi.spyOn(music, 'lyrics').mockResolvedValue('[00:00.10]山间的风\n'.repeat(1000))
     const { session } = await runButton(plugin, 'music_lyrics', id)

@@ -2,9 +2,12 @@ import type { ButtonHandler } from '@qqbot/sdk'
 import { bytes, markdownText, MAX_BYTES, md } from '../markdown.js'
 import { hotComments, lyrics, SONG_ID } from '../netease.js'
 
+// 只剥离 LRC 时间轴和常见元数据，保留 [合] 等歌词正文。
+const lrcPrefix = /^(?:\[(?:\d+:\d{2}(?:[.:]\d+)?|(?:ar|ti|al|by|offset|length|re|ve|au|tool):[^\]]*)\]\s*)+/i
+
 function lyricLines(lrc: string): string[] {
   return lrc.split(/\r?\n/)
-    .map(line => line.replace(/^(?:\[[^\]]*\]\s*)+/, '').trim())
+    .map(line => line.trim().replace(lrcPrefix, ''))
     .filter(Boolean)
 }
 

@@ -13,12 +13,11 @@ afterEach(() => {
 })
 
 describe('搜索诊断', () => {
-  it('区分接口未返回歌曲、返回空数组以及本地过滤掉全部条目', async () => {
+  it('没有匹配时可以省略歌曲数组，日志保留空数组与未返回字段的区别', async () => {
     const debug = vi.fn()
     for (const [result, received] of [
       [{ songCount: 0 }, null],
       [{ songCount: 0, songs: [] }, 0],
-      [{ songCount: 1, songs: [{ id: 0 }] }, 1],
     ] as const) {
       const payload = { code: 200, result }
       request.mockResolvedValueOnce(Response.json(payload))
@@ -28,6 +27,15 @@ describe('搜索诊断', () => {
         songCount: result.songCount, resultType: 'object',
       })
     }
+  })
+
+  it('有条目但全都无效时报告解析失败，不再探测下一页', async () => {
+    const debug = vi.fn()
+    const result = { songCount: 2, songs: [{ id: 0, name: '甲' }, { id: 2, name: '' }] }
+    request.mockResolvedValueOnce(Response.json({ code: 200, result }))
+    await expect(searchSongs('测试', 2, 0, { debug })).rejects.toThrow('网易云返回的歌曲信息无法解析')
+    expect(request).toHaveBeenCalledOnce()
+    expect(debug).toHaveBeenCalledWith('网易云搜索响应', expect.objectContaining({ received: 2, parsed: 0 }))
   })
 
   it('正常响应只记录统计，不记录关键词和曲目内容', async () => {
@@ -124,22 +132,16 @@ describe('网易云歌曲数据', () => {
     const songs = [null, { id: 2, name: ' ', alia: ['', '别名'] }]
     request.mockResolvedValueOnce(Response.json({ code: 200, result: { songs, songCount: 3 } }))
     expect(await searchSongs('歌', 2, 0)).toMatchObject({ songs: [{ id: '2', title: '别名' }], hasNext: true })
+    expect(request).toHaveBeenCalledOnce()
   })
 
   it('四页共 16 首时最后一页从第 16 首开始，不多请求一首', async () => {
     const songs = [{ id: 3401373848, name: '第十六首' }]
     request.mockResolvedValueOnce(Response.json({ code: 200, result: { songs, songCount: 16 } }))
     expect(await searchSongs('海滨小城', 5, 15)).toMatchObject({ songs: [{ id: '3401373848' }], hasNext: false })
+    expect(request).toHaveBeenCalledOnce()
     const params = new URL(String(request.mock.calls[0]![0])).searchParams
     expect([params.get('offset'), params.get('limit')]).toEqual(['15', '5'])
-  })
-
-  it.each([
-    [5, true], [4, false], [4.5, false], ['5', false],
-  ] as const)('按有效总数 %j 判断是否还有下一页', async (songCount, expected) => {
-    const songs = [{ id: 3, name: '第三首' }, { id: 4, name: '第四首' }]
-    request.mockResolvedValueOnce(Response.json({ code: 200, result: { songs, songCount } }))
-    expect((await searchSongs('歌', 2, 2)).hasNext).toBe(expected)
   })
 
   it('卡片详情继续读取 artists、album 和 duration', async () => {
@@ -167,6 +169,63 @@ describe('网易云歌曲数据', () => {
       { content: ' ' }, { content: '好听', user: { nickname: '听众' } },
     ] }))
     expect(await hotComments(id)).toEqual(['好听 —— 听众'])
+  })
+})
+
+describe('搜索末页', () => {
+  function page(ids: number[], songCount?: unknown) {
+    const songs = ids.map(id => ({ id, name: `歌曲${id}` }))
+    return Response.json({ code: 200, result: { songs, songCount } })
+  }
+
+  it('总数低估时以原页长确认下一页，不串页也不递归探测', async () => {
+    const ids = [331, 332, 333, 334, 335]
+    request.mockResolvedValueOnce(page(ids, 334))
+      .mockResolvedValueOnce(page([336, 337, 338, 339, 340], 334))
+    const result = await searchSongs('晴天', 5, 330)
+    expect(result.songs.map(song => song.id)).toEqual(ids.map(String))
+    expect(result.hasNext).toBe(true)
+    expect(request).toHaveBeenCalledTimes(2)
+    const probe = new URL(String(request.mock.calls[1]![0]))
+    expect(Object.fromEntries(probe.searchParams)).toEqual({ s: '晴天', type: '1', offset: '335', limit: '5' })
+  })
+
+  it.each([undefined, '6', 5.5])('总数 %j 不可用时以探测结果为准', async songCount => {
+    request.mockResolvedValueOnce(page([3, 4], songCount)).mockResolvedValueOnce(page([4, 5]))
+    expect((await searchSongs('歌', 2, 2)).hasNext).toBe(true)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { name: '空页', ids: [] },
+    { name: '顺序变化的重复页', ids: [4, 3] },
+    { name: '整页无效', ids: [0] },
+  ])('探测到$name时不再翻页', async ({ ids }) => {
+    request.mockResolvedValueOnce(page([3, 4], 4)).mockResolvedValueOnce(page(ids))
+    const result = await searchSongs('歌', 2, 2)
+    expect(result.songs.map(song => song.id)).toEqual(['3', '4'])
+    expect(result.hasNext).toBe(false)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('探测失败仍展示本页，日志能区分探测和主搜索', async () => {
+    const debug = vi.fn()
+    request.mockResolvedValueOnce(page([1], 1)).mockRejectedValueOnce(new Error('offline'))
+    const result = await searchSongs('歌', 1, 0, { debug })
+    expect(result).toMatchObject({ songs: [{ id: '1' }], hasNext: false })
+    expect(debug).toHaveBeenLastCalledWith('网易云下一页探测请求失败', expect.objectContaining({ offset: 1 }))
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('主搜索重试成功，探测再遇验证时不追加重试', async () => {
+    vi.useFakeTimers()
+    request.mockResolvedValueOnce(Response.json({ code: -462 }))
+      .mockResolvedValueOnce(page([1], 1))
+      .mockResolvedValueOnce(Response.json({ code: -462 }))
+    const pending = searchSongs('歌', 1, 0)
+    await vi.runAllTimersAsync()
+    await expect(pending).resolves.toMatchObject({ songs: [{ id: '1' }], hasNext: false })
+    expect(request).toHaveBeenCalledTimes(3)
   })
 })
 
