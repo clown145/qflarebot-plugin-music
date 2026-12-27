@@ -12,7 +12,7 @@ describe('翻页', () => {
     vi.advanceTimersByTime(1000)
     const { session } = await turn(token)
     expect(session.acks).toEqual([0])
-    expect(search).toHaveBeenLastCalledWith('一个 歌名', 3, 3)
+    expect(search).toHaveBeenLastCalledWith('一个 歌名', 3, 3, ctx.logger)
     const next = listView(session)
     expect(next.content).toContain('曲目 4')
     expect(next.buttons.map(b => b.id)).toEqual(['music_prev', 'music_next'])

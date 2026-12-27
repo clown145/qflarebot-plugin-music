@@ -1,3 +1,5 @@
+import type { Logger } from '@qqbot/sdk'
+
 export interface Song {
   id: string
   title: string
@@ -33,8 +35,7 @@ async function request(url: string, signal: AbortSignal, body?: URLSearchParams)
   }
 }
 
-async function json(url: string, signal: AbortSignal, body?: URLSearchParams): Promise<unknown> {
-  const response = await request(url, signal, body)
+async function readJson(response: Response): Promise<unknown> {
   const type = response.headers.get('content-type') ?? ''
   if (!response.ok || /^(audio\/|application\/octet-stream)/i.test(type)) {
     void response.body?.cancel().catch(() => {})
@@ -47,10 +48,14 @@ async function json(url: string, signal: AbortSignal, body?: URLSearchParams): P
   }
 }
 
-async function api(path: string, body?: URLSearchParams) {
-  const data = record(await json(`${MUSIC}/api/${path}`, AbortSignal.timeout(TIMEOUT_MS), body))
+function checkCode(data: Record<string, unknown>) {
   if (data.code !== 200) throw new Error('网易云音乐请求失败')
   return data
+}
+
+async function api(path: string) {
+  const response = await request(`${MUSIC}/api/${path}`, AbortSignal.timeout(TIMEOUT_MS))
+  return checkCode(record(await readJson(response)))
 }
 
 function isMediaUrl(url: URL): boolean {
@@ -76,19 +81,39 @@ function parseSong(value: unknown): Song | undefined {
   }
 }
 
-export async function searchSongs(query: string, size: number, offset: number): Promise<{ songs: Song[]; hasNext: boolean }> {
-  const params = new URLSearchParams({ s: query, type: '1', limit: String(size + 1), offset: String(offset) })
-  const data = await api('search/get/web', params)
+export async function searchSongs(query: string, size: number, offset: number, logger?: Pick<Logger, 'debug'>) {
+  const limit = size + 1
+  const params = new URLSearchParams({ s: query, type: '1', limit: String(limit), offset: String(offset) })
+  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  let response: Response | undefined
+  let data: Record<string, unknown>
+  try {
+    response = await request(`${MUSIC}/api/search/get/web`, signal, params)
+    data = record(await readJson(response))
+  } catch (error) {
+    logger?.debug('网易云搜索请求失败', {
+      limit, offset, status: response?.status, contentType: response?.headers.get('content-type'),
+      reason: signal.aborted ? '超时' : response ? '响应不可用' : '网络错误',
+    })
+    throw error
+  }
+
   const { songs, songCount } = record(data.result)
-  if (!Array.isArray(songs)) return { songs: [], hasNext: false }
+  const items = Array.isArray(songs) ? songs : undefined
+  const page = items?.slice(0, size).map(parseSong).filter(song => song !== undefined) ?? []
+  // 调试事件和正常消息共用日志。只在空页或业务错误时保留有限的响应片段。
+  logger?.debug('网易云搜索响应', {
+    limit, offset, status: response.status, code: data.code, songCount,
+    received: items?.length ?? null, parsed: page.length,
+    ...(!page.length || data.code !== 200 ? { body: JSON.stringify(data).slice(0, 1024) } : {}),
+  })
+  checkCode(data)
+  if (!items) return { songs: [], hasNext: false }
 
   // 偏移量按原始条目计算。多取的一条只用来判断能否翻页，不能补进本页。
-  const hasNext = songs.length > size
+  const hasNext = items.length > size
     || (typeof songCount === 'number' && Number.isSafeInteger(songCount) && songCount > offset + size)
-  return {
-    songs: songs.slice(0, size).map(parseSong).filter(song => song !== undefined),
-    hasNext,
-  }
+  return { songs: page, hasNext }
 }
 
 export async function songDetail(id: string): Promise<Song | undefined> {
@@ -140,7 +165,7 @@ export async function audioUrl(id: string): Promise<string | undefined> {
   if (!SONG_ID.test(id)) return
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   const endpoint = `${METING}?server=netease&type=song&id=${id}`
-  const data = await json(endpoint, signal)
+  const data = await readJson(await request(endpoint, signal))
   const song = record(Array.isArray(data) ? data[0] : data)
   if (song.id != null && String(song.id) !== id) return
   let url = parseUrl(text(song.url), endpoint)

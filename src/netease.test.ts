@@ -9,6 +9,53 @@ const request = vi.fn<typeof fetch>()
 beforeEach(() => { vi.stubGlobal('fetch', request.mockReset()) })
 afterEach(() => { vi.unstubAllGlobals() })
 
+describe('搜索诊断', () => {
+  it('区分接口未返回歌曲、返回空数组以及本地过滤掉全部条目', async () => {
+    const debug = vi.fn()
+    for (const [result, received] of [
+      [{ songCount: 0 }, null],
+      [{ songCount: 0, songs: [] }, 0],
+      [{ songCount: 1, songs: [{ id: 0 }] }, 1],
+    ] as const) {
+      const payload = { code: 200, result }
+      request.mockResolvedValueOnce(Response.json(payload))
+      expect(await searchSongs('测试', 5, 0, { debug })).toEqual({ songs: [], hasNext: false })
+      expect(debug).toHaveBeenLastCalledWith('网易云搜索响应', {
+        status: 200, code: 200, limit: 6, offset: 0, received, parsed: 0,
+        songCount: result.songCount, body: JSON.stringify(payload),
+      })
+    }
+  })
+
+  it('正常响应只记录统计，预读条目不计入本页', async () => {
+    const debug = vi.fn()
+    const songs = [{ id: 1, name: '甲' }, { id: 2, name: '乙' }]
+    request.mockResolvedValueOnce(Response.json({ code: 200, result: { songs, songCount: 8 } }))
+    await searchSongs('搜索内容', 1, 3, { debug })
+    expect(debug).toHaveBeenCalledExactlyOnceWith('网易云搜索响应', {
+      status: 200, code: 200, limit: 2, offset: 3, received: 2, parsed: 1, songCount: 8,
+    })
+  })
+
+  it('保留 HTTP 成功时的业务错误码，限制响应片段长度', async () => {
+    const debug = vi.fn()
+    request.mockResolvedValueOnce(Response.json({ code: 406, message: '操作频繁'.repeat(400) }))
+    await expect(searchSongs('测试', 5, 0, { debug })).rejects.toThrow('网易云音乐请求失败')
+    const [, data] = debug.mock.calls[0]!
+    expect(data).toMatchObject({ status: 200, code: 406 })
+    expect(data.body).toHaveLength(1024)
+  })
+
+  it('记录 HTTP 失败状态，不转发 HTML 正文', async () => {
+    const debug = vi.fn()
+    request.mockResolvedValueOnce(new Response('<html/>', { status: 503, headers: { 'Content-Type': 'text/html' } }))
+    await expect(searchSongs('测试', 5, 0, { debug })).rejects.toThrow('音乐服务暂时不可用')
+    expect(debug).toHaveBeenCalledExactlyOnceWith('网易云搜索请求失败', {
+      status: 503, contentType: 'text/html', limit: 6, offset: 0, reason: '响应不可用',
+    })
+  })
+})
+
 describe('网易云歌曲数据', () => {
   it('按关键词和偏移量搜索，保留大整数 ID、歌手顺序和时长，忽略无效条目', async () => {
     const song = {

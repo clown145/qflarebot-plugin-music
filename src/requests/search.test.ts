@@ -74,9 +74,9 @@ describe('点歌列表', () => {
   })
 
   it('数字歌名按关键词搜索，显式 ID 直点跳过搜索', async () => {
-    const { send, search, resolve } = await fixture()
+    const { ctx, send, search, resolve } = await fixture()
     await send('2026')
-    expect(search).toHaveBeenCalledExactlyOnceWith('2026', 5, 0)
+    expect(search).toHaveBeenCalledExactlyOnceWith('2026', 5, 0, ctx.logger)
     await send('id 3411268312')
     expect(search).toHaveBeenCalledOnce()
     expect(resolve).toHaveBeenCalledExactlyOnceWith('3411268312')

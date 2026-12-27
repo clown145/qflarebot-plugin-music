@@ -22,7 +22,7 @@ function commandPrefix(ctx: PluginContext<Config>): string {
 
 async function showPage({ ctx, session }: EventInput<Config>, page: Page, previous?: string) {
   const { query, number, size } = page
-  const result = await searchSongs(query, size, (number - 1) * size).catch(() => undefined)
+  const result = await searchSongs(query, size, (number - 1) * size, ctx.logger).catch(() => undefined)
   if (!result) return md('暂时无法搜索网易云音乐，请稍后再试。')
   const { songs, hasNext } = result
   if (!songs.length) return md(previous ? '这一页没有可选歌曲。' : '没有找到匹配的歌曲，试试歌名加歌手。')
