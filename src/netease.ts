@@ -1,0 +1,156 @@
+export interface Song {
+  id: string
+  title: string
+  artist: string
+  album?: string
+  durationMs?: number
+}
+
+const MUSIC = 'https://music.163.com'
+const METING = 'https://api.qijieya.cn/meting/'
+const TIMEOUT_MS = 6500
+export const SONG_ID = /^[1-9]\d{0,18}$/
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+async function request(url: string, signal: AbortSignal, body?: URLSearchParams): Promise<Response> {
+  try {
+    return await fetch(url, {
+      method: body ? 'POST' : 'GET',
+      body,
+      headers: url.startsWith(`${MUSIC}/`) ? { Referer: `${MUSIC}/` } : {},
+      redirect: 'manual',
+      signal,
+    })
+  } catch {
+    throw new Error('音乐服务请求失败')
+  }
+}
+
+async function json(url: string, signal: AbortSignal, body?: URLSearchParams): Promise<unknown> {
+  const response = await request(url, signal, body)
+  const type = response.headers.get('content-type') ?? ''
+  if (!response.ok || /^(audio\/|application\/octet-stream)/i.test(type)) {
+    void response.body?.cancel().catch(() => {})
+    throw new Error('音乐服务暂时不可用')
+  }
+  try {
+    return await response.json()
+  } catch {
+    throw new Error('音乐服务响应异常')
+  }
+}
+
+async function api(path: string, body?: URLSearchParams) {
+  const data = record(await json(`${MUSIC}/api/${path}`, AbortSignal.timeout(TIMEOUT_MS), body))
+  if (data.code !== 200) throw new Error('网易云音乐请求失败')
+  return data
+}
+
+function isMediaUrl(url: URL): boolean {
+  return (url.protocol === 'https:' || url.protocol === 'http:') && url.hostname.endsWith('.music.126.net')
+}
+
+function parseSong(value: unknown): Song | undefined {
+  const song = record(value)
+  const id = Number.isSafeInteger(song.id) ? String(song.id) : text(song.id)
+  const title = text(song.name)
+  if (!SONG_ID.test(id) || !title) return
+
+  const artists = song.artists ?? song.ar
+  const artist = Array.isArray(artists) ? artists.map(a => text(record(a).name)).filter(Boolean).join(' / ') : ''
+  const album = record(song.album ?? song.al)
+  const duration = song.duration ?? song.dt
+  return {
+    id,
+    title,
+    artist: artist || '未知歌手',
+    album: text(album.name) || undefined,
+    durationMs: typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : undefined,
+  }
+}
+
+export async function searchSongs(query: string, size: number, offset: number): Promise<{ songs: Song[]; hasNext: boolean }> {
+  const params = new URLSearchParams({ s: query, type: '1', limit: String(size + 1), offset: String(offset) })
+  const data = await api('search/get/web', params)
+  const { songs, songCount } = record(data.result)
+  if (!Array.isArray(songs)) return { songs: [], hasNext: false }
+
+  // 偏移量按原始条目计算。多取的一条只用来判断能否翻页，不能补进本页。
+  const hasNext = songs.length > size
+    || (typeof songCount === 'number' && Number.isSafeInteger(songCount) && songCount > offset + size)
+  return {
+    songs: songs.slice(0, size).map(parseSong).filter(song => song !== undefined),
+    hasNext,
+  }
+}
+
+export async function songDetail(id: string): Promise<Song | undefined> {
+  if (!SONG_ID.test(id)) return
+  const { songs } = await api(`song/detail?id=${id}&ids=[${id}]`)
+  if (Array.isArray(songs)) return songs.map(parseSong).find(song => song?.id === id)
+}
+
+export async function lyrics(id: string): Promise<string | undefined> {
+  if (!SONG_ID.test(id)) return
+  const { lrc } = await api(`song/lyric?id=${id}&lv=-1&kv=-1&tv=-1`)
+  return text(record(lrc).lyric) || undefined
+}
+
+export async function hotComments(id: string): Promise<string[]> {
+  if (!SONG_ID.test(id)) return []
+  const data = await api(`v1/resource/comments/R_SO_4_${id}?offset=0&limit=1`)
+  if (!Array.isArray(data.hotComments)) return []
+  return data.hotComments.flatMap(value => {
+    const comment = record(value)
+    const content = text(comment.content)
+    const author = text(record(comment.user).nickname)
+    return content ? [author ? `${content} —— ${author}` : content] : []
+  }).slice(0, 5)
+}
+
+function parseUrl(raw: string, base?: string): URL | undefined {
+  if (!raw || /[\s\\`]/.test(raw)) return
+  try {
+    const url = new URL(raw, base)
+    if (!url.username && !url.password && !url.port) return url
+  } catch {
+    return
+  }
+}
+
+function isRedirector(url: URL, id: string): boolean {
+  const ids = url.searchParams.getAll('id')
+  if (ids.length !== 1) return false
+  if (url.origin === MUSIC && url.pathname === '/song/media/outer/url') {
+    return ids[0] === id || ids[0] === `${id}.mp3`
+  }
+  return url.origin === 'https://api.qijieya.cn' && /^\/meting\/?$/.test(url.pathname)
+    && url.searchParams.get('type') === 'url' && ids[0] === id
+    && url.searchParams.getAll('server').every(server => server === 'netease')
+}
+
+export async function audioUrl(id: string): Promise<string | undefined> {
+  if (!SONG_ID.test(id)) return
+  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  const endpoint = `${METING}?server=netease&type=song&id=${id}`
+  const data = await json(endpoint, signal)
+  const song = record(Array.isArray(data) ? data[0] : data)
+  if (song.id != null && String(song.id) !== id) return
+  let url = parseUrl(text(song.url), endpoint)
+  // 只解析中间服务的跳转。保留签名查询串，到达媒体域名后不再请求。
+  for (let hop = 0; url; hop++) {
+    if (isMediaUrl(url)) return url.href
+    if (hop >= 2 || !isRedirector(url, id)) return
+    const response = await request(url.href, signal)
+    void response.body?.cancel().catch(() => {})
+    if (![301, 302, 303, 307, 308].includes(response.status)) return
+    url = parseUrl(response.headers.get('location') ?? '', url.href)
+  }
+}

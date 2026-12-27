@@ -1,0 +1,97 @@
+{
+  "name": "music",
+  "version": "0.1.0",
+  "apiVersion": 8,
+  "permissions": [
+    "net",
+    "db",
+    "recall"
+  ],
+  "depends": {
+    "core.commands": "*"
+  },
+  "conflicts": [],
+  "commands": [
+    {
+      "name": "点歌",
+      "aliases": [
+        "网易云点歌"
+      ],
+      "description": "搜索网易云单曲，选歌发语音",
+      "usage": "/点歌 <关键词> 或 /点歌 id <歌曲 ID>",
+      "scenes": [
+        "group",
+        "c2c"
+      ]
+    }
+  ],
+  "regex": [],
+  "events": [],
+  "buttons": [
+    {
+      "id": "music_prev",
+      "scenes": [
+        "group",
+        "c2c"
+      ]
+    },
+    {
+      "id": "music_next",
+      "scenes": [
+        "group",
+        "c2c"
+      ]
+    },
+    {
+      "id": "music_lyrics",
+      "scenes": [
+        "group",
+        "c2c"
+      ]
+    },
+    {
+      "id": "music_comments",
+      "scenes": [
+        "group",
+        "c2c"
+      ]
+    }
+  ],
+  "cron": [
+    {
+      "name": "sweep",
+      "cron": "* * * * *"
+    }
+  ],
+  "routes": [],
+  "hasMiddleware": false,
+  "services": [],
+  "durableObjects": [],
+  "cards": [
+    {
+      "type": "tuwen",
+      "tag": "网易云音乐",
+      "scenes": [
+        "group",
+        "c2c"
+      ]
+    }
+  ],
+  "displayName": "网易云点歌",
+  "description": "搜索网易云单曲并发送语音，解析分享卡片中的音频直链、歌词与热评。",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "pageSize": {
+        "type": "integer",
+        "title": "每页歌曲数",
+        "minimum": 1,
+        "maximum": 10,
+        "default": 5
+      }
+    }
+  },
+  "defaultConfig": {
+    "pageSize": 5
+  }
+}
