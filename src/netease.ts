@@ -21,11 +21,10 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-async function request(url: string, signal: AbortSignal, body?: URLSearchParams): Promise<Response> {
+async function request(url: string, signal: AbortSignal): Promise<Response> {
   try {
     return await fetch(url, {
-      method: body ? 'POST' : 'GET',
-      body,
+      method: 'GET',
       headers: url.startsWith(`${MUSIC}/`) ? { Referer: `${MUSIC}/` } : {},
       redirect: 'manual',
       signal,
@@ -65,13 +64,14 @@ function isMediaUrl(url: URL): boolean {
 function parseSong(value: unknown): Song | undefined {
   const song = record(value)
   const id = Number.isSafeInteger(song.id) ? String(song.id) : text(song.id)
-  const title = text(song.name)
+  const aliases = song.alia ?? song.alias
+  const title = text(song.name) || (Array.isArray(aliases) ? aliases.map(text).find(Boolean) : undefined)
   if (!SONG_ID.test(id) || !title) return
 
-  const artists = song.artists ?? song.ar
+  const artists = song.ar ?? song.artists
   const artist = Array.isArray(artists) ? artists.map(a => text(record(a).name)).filter(Boolean).join(' / ') : ''
-  const album = record(song.album ?? song.al)
-  const duration = song.duration ?? song.dt
+  const album = record(song.al ?? song.album)
+  const duration = song.dt ?? song.duration
   return {
     id,
     title,
@@ -98,14 +98,14 @@ function searchSummary({ code, message, msg, result, data }: Record<string, unkn
   return { ...summary, resultType: result === null ? 'null' : Array.isArray(result) ? 'array' : typeof result }
 }
 
-export async function searchSongs(query: string, size: number, offset: number, logger?: Pick<Logger, 'debug'>) {
-  const limit = size + 1
-  const params = new URLSearchParams({ s: query, type: '1', limit: String(limit), offset: String(offset) })
+export async function searchSongs(query: string, limit: number, offset: number, logger?: Pick<Logger, 'debug'>) {
+  // cloudsearch 的 offset 必须与每页请求量对齐，多取一首会导致跨页重复。
+  const params = new URLSearchParams({ s: query, type: '1', offset: String(offset), limit: String(limit) })
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   let response: Response | undefined
   let data: Record<string, unknown>
   try {
-    response = await request(`${MUSIC}/api/search/get/web`, signal, params)
+    response = await request(`${MUSIC}/api/cloudsearch/pc?${params}`, signal)
     data = record(await readJson(response))
   } catch (error) {
     logger?.debug('网易云搜索请求失败', {
@@ -117,16 +117,18 @@ export async function searchSongs(query: string, size: number, offset: number, l
 
   const { songs, songCount } = record(data.result)
   const items = Array.isArray(songs) ? songs : undefined
-  const page = items?.slice(0, size).map(parseSong).filter(song => song !== undefined) ?? []
+  const page = items?.slice(0, limit).map(parseSong).filter(song => song !== undefined) ?? []
   logger?.debug('网易云搜索响应', {
     limit, offset, status: response.status, ...searchSummary(data), parsed: page.length,
   })
   checkCode(data)
-  if (!items) return { songs: [], hasNext: false }
+  if (!items) {
+    if (songCount === 0 && songs == null) return { songs: [], hasNext: false }
+    throw new Error('网易云搜索响应格式异常')
+  }
 
-  // 偏移量按原始条目计算。多取的一条只用来判断能否翻页，不能补进本页。
-  const hasNext = items.length > size
-    || (typeof songCount === 'number' && Number.isSafeInteger(songCount) && songCount > offset + size)
+  const hasNext = items.length >= limit && typeof songCount === 'number'
+    && Number.isSafeInteger(songCount) && songCount > offset + limit
   return { songs: page, hasNext }
 }
 
