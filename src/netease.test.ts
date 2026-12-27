@@ -7,7 +7,10 @@ const redirector = `https://api.qijieya.cn/meting/?server=netease&type=url&id=${
 const request = vi.fn<typeof fetch>()
 
 beforeEach(() => { vi.stubGlobal('fetch', request.mockReset()) })
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 
 describe('搜索诊断', () => {
   it('区分接口未返回歌曲、返回空数组以及本地过滤掉全部条目', async () => {
@@ -48,14 +51,37 @@ describe('搜索诊断', () => {
     })
   })
 
-  it('保留验证错误码和提示，省略临时令牌、签名与验证链接', async () => {
+  it('验证后只补发一次相同的搜索，使用独立超时并返回第二次的结果', async () => {
+    vi.useFakeTimers()
+    const result = { songs: [{ id: 7, name: '第七首' }], songCount: 7 }
+    request.mockResolvedValueOnce(Response.json({ code: -462 }))
+      .mockResolvedValueOnce(Response.json({ code: 200, result }))
+    const pending = searchSongs('歌名 & 歌手', 3, 6)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(request).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(pending).resolves.toMatchObject({ songs: [{ id: '7' }], hasNext: false })
+    expect(request).toHaveBeenCalledTimes(2)
+    const [url, init] = request.mock.calls[0]!
+    const [retryUrl, retryInit] = request.mock.calls[1]!
+    expect(retryUrl).toBe(url)
+    expect(retryInit?.signal).not.toBe(init?.signal)
+  })
+
+  it('连续两次要求验证时停止，日志省略临时令牌、签名与验证链接', async () => {
+    vi.useFakeTimers()
     const debug = vi.fn()
-    request.mockResolvedValueOnce(Response.json({
+    const payload = {
       code: -462, message: '请完成验证操作',
       data: { verifyType: 40, verifyToken: 'private', params: { sign: 'private' }, url: 'https://example.org/?token=private' },
-    }))
-    await expect(searchSongs('测试', 5, 0, { debug })).rejects.toThrow('网易云音乐请求失败')
-    expect(debug).toHaveBeenCalledExactlyOnceWith('网易云搜索响应', {
+    }
+    request.mockResolvedValueOnce(Response.json(payload)).mockResolvedValueOnce(Response.json(payload))
+    const failure = expect(searchSongs('测试', 5, 0, { debug })).rejects.toThrow('已自动重试 1 次，网易云仍要求安全验证（-462）')
+    await vi.advanceTimersByTimeAsync(1000)
+    await failure
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('private')
+    expect(debug).toHaveBeenLastCalledWith('网易云搜索响应', {
       limit: 5, offset: 0, status: 200, code: -462, message: '请完成验证操作', verifyType: 40,
       received: null, parsed: 0, resultType: 'undefined',
     })
@@ -64,7 +90,8 @@ describe('搜索诊断', () => {
   it('记录 HTTP 失败状态，不转发 HTML 正文', async () => {
     const debug = vi.fn()
     request.mockResolvedValueOnce(new Response('<html/>', { status: 503, headers: { 'Content-Type': 'text/html' } }))
-    await expect(searchSongs('测试', 5, 0, { debug })).rejects.toThrow('音乐服务暂时不可用')
+    await expect(searchSongs('测试', 5, 0, { debug })).rejects.toThrow('HTTP 503')
+    expect(request).toHaveBeenCalledOnce()
     expect(debug).toHaveBeenCalledExactlyOnceWith('网易云搜索请求失败', {
       status: 503, contentType: 'text/html', limit: 5, offset: 0, reason: '响应不可用',
     })

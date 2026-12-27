@@ -11,6 +11,7 @@ export interface Song {
 const MUSIC = 'https://music.163.com'
 const METING = 'https://api.qijieya.cn/meting/'
 const TIMEOUT_MS = 6500
+const SEARCH_RETRY_MS = 1000
 export const SONG_ID = /^[1-9]\d{0,18}$/
 
 function record(value: unknown): Record<string, unknown> {
@@ -98,21 +99,45 @@ function searchSummary({ code, message, msg, result, data }: Record<string, unkn
   return { ...summary, resultType: result === null ? 'null' : Array.isArray(result) ? 'array' : typeof result }
 }
 
-export async function searchSongs(query: string, limit: number, offset: number, logger?: Pick<Logger, 'debug'>) {
+// 只向会话展示插件生成的错误，不透传上游的验证链接或异常正文。
+export class SearchError extends Error {}
+
+type SearchLogger = Pick<Logger, 'debug'>
+
+export async function searchSongs(query: string, limit: number, offset: number, logger?: SearchLogger) {
   // cloudsearch 的 offset 必须与每页请求量对齐，多取一首会导致跨页重复。
   const params = new URLSearchParams({ s: query, type: '1', offset: String(offset), limit: String(limit) })
+  const url = `${MUSIC}/api/cloudsearch/pc?${params}`
+  const first = await searchOnce(url, limit, offset, logger)
+  if (first) return first
+
+  logger?.debug('网易云搜索要求验证，准备重试一次', { code: -462, delayMs: SEARCH_RETRY_MS })
+  await new Promise<void>(resolve => setTimeout(resolve, SEARCH_RETRY_MS))
+  const retry = await searchOnce(url, limit, offset, logger).catch((error: unknown) => {
+    const reason = error instanceof SearchError ? error.message : '网易云搜索请求失败'
+    throw new SearchError(`网易云要求验证（-462），自动重试 1 次后仍失败。\n${reason}`)
+  })
+  if (!retry) throw new SearchError('已自动重试 1 次，网易云仍要求安全验证（-462）')
+  return retry
+}
+
+// 仅业务码 -462 返回 null，正常空页和其他错误都不重试。
+async function searchOnce(url: string, limit: number, offset: number, logger?: SearchLogger) {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
   let response: Response | undefined
   let data: Record<string, unknown>
   try {
-    response = await request(`${MUSIC}/api/cloudsearch/pc?${params}`, signal)
+    response = await request(url, signal)
     data = record(await readJson(response))
-  } catch (error) {
+  } catch {
     logger?.debug('网易云搜索请求失败', {
       limit, offset, status: response?.status, contentType: response?.headers.get('content-type'),
       reason: signal.aborted ? '超时' : response ? '响应不可用' : '网络错误',
     })
-    throw error
+    if (signal.aborted) throw new SearchError('网易云搜索请求超时')
+    if (!response) throw new SearchError('连接网易云搜索服务失败')
+    if (!response.ok) throw new SearchError(`网易云搜索服务返回 HTTP ${response.status}`)
+    throw new SearchError('网易云搜索响应格式异常')
   }
 
   const { songs, songCount } = record(data.result)
@@ -121,10 +146,15 @@ export async function searchSongs(query: string, limit: number, offset: number, 
   logger?.debug('网易云搜索响应', {
     limit, offset, status: response.status, ...searchSummary(data), parsed: page.length,
   })
-  checkCode(data)
+  if (data.code === -462) return null
+  if (data.code === 406) throw new SearchError('网易云搜索请求过于频繁（406）')
+  if (data.code !== 200) {
+    if (typeof data.code === 'number') throw new SearchError(`网易云搜索失败（错误码 ${data.code}）`)
+    throw new SearchError('网易云搜索响应格式异常')
+  }
   if (!items) {
     if (songCount === 0 && songs == null) return { songs: [], hasNext: false }
-    throw new Error('网易云搜索响应格式异常')
+    throw new SearchError('网易云搜索响应格式异常')
   }
 
   const hasNext = items.length >= limit && typeof songCount === 'number'

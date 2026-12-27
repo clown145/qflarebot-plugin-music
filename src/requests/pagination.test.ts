@@ -41,6 +41,22 @@ describe('翻页', () => {
     expect(resolve).toHaveBeenCalledExactlyOnceWith('102')
   })
 
+  it('翻页连续两次要求验证时保留原页，发起人仍可选歌', async () => {
+    const { send, turn, search, recall, resolve } = await fixture()
+    const { token, choices } = listView(await send('海滨小城'))
+    search.mockRestore()
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ code: -462 }))
+    const pending = turn(token)
+    await vi.advanceTimersByTimeAsync(1000)
+    const { session } = await pending
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(session.acks).toEqual([0])
+    expect(session.replies).toMatchObject([{ markdown: { content: expect.stringContaining('安全验证（-462）') } }])
+    expect(recall).not.toHaveBeenCalled()
+    await send(choices[0]!)
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('100')
+  })
+
   it('新消息被 QQ 拒绝时不撤回旧页', async () => {
     const { send, ctx, recall, resolve } = await fixture()
     const { token, choices } = listView(await send('曲目'))

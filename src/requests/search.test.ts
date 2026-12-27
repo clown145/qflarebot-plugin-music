@@ -4,6 +4,25 @@ import { bytes, MAX_BYTES } from '../markdown.js'
 import { requestSong } from './search.js'
 import { fixture, listView, stream, tracks } from './testing.js'
 
+describe('点歌搜索失败提示', () => {
+  it.each([
+    [[-462, -462], '已自动重试 1 次，网易云仍要求安全验证（-462），请稍后再试。'],
+    [[-462, 406], '网易云要求验证（-462），自动重试 1 次后仍失败。\n网易云搜索请求过于频繁（406），请稍后再试。'],
+    [[406], '网易云搜索请求过于频繁（406），请稍后再试。'],
+  ] as const)('收到 %j 时只回复一次并说明原因', async (codes, expected) => {
+    const { send, search, rows } = await fixture()
+    search.mockRestore()
+    const request = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('意外的额外请求'))
+    for (const code of codes) request.mockResolvedValueOnce(Response.json({ code, message: '上游原始响应' }))
+    const pending = send('海滨小城')
+    await vi.advanceTimersByTimeAsync(1500)
+    const session = await pending
+    expect(request).toHaveBeenCalledTimes(codes.length)
+    expect(session.replies).toEqual([{ markdown: { content: expected } }])
+    expect(await rows()).toEqual([])
+  })
+})
+
 describe('点歌列表', () => {
   it('默认五首，点击歌名预填指令，只有翻页使用回调', async () => {
     const { send, recall, resolve } = await fixture()
