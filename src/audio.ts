@@ -9,19 +9,20 @@ const failures = {
   unavailable: '暂时没有这首歌的可用音源。',
 }
 
-type AudioResult = { url: string } | { message: string }
+type AudioResult = { url: string } | { reason: keyof typeof failures; message: string }
 
 // 分享和播放共用一套提示。异常原文可能带有签名链接，日志只记录分类和 HTTP 状态。
-export async function resolveAudio(id: string, logger?: Pick<Logger, 'warn'>): Promise<AudioResult> {
+export async function resolveAudio(id: string, logger?: Pick<Logger, 'warn'>, signal?: AbortSignal): Promise<AudioResult> {
   try {
-    const url = await audioUrl(id)
+    const url = await (signal ? audioUrl(id, signal) : audioUrl(id))
     if (url) return { url }
     logger?.warn('网易云音源不可用', { reason: 'unavailable' })
-    return { message: failures.unavailable }
+    return { reason: 'unavailable', message: failures.unavailable }
   } catch (error) {
+    signal?.throwIfAborted()
     const reason = error instanceof AudioError ? error.reason : 'network'
     const status = error instanceof AudioError ? error.status : undefined
     logger?.warn('网易云音源解析失败', { reason, status })
-    return { message: failures[reason] }
+    return { reason, message: failures[reason] }
   }
 }

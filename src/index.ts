@@ -1,13 +1,12 @@
-import { CORE_COMMANDS_SERVICE, definePlugin, type Scene } from '@qqbot/sdk'
-import { configSchema, defaults, type Config } from './config.js'
+import { CORE_COMMANDS_SERVICE, definePlugin } from '@qqbot/sdk'
+import { configSchema, defaults, scenes, type Config } from './config.js'
 import { extra } from './cards/extras.js'
 import { sweep } from './requests/recall.js'
 import { install } from './requests/store.js'
 import { requestSong, turnPage } from './requests/search.js'
 import { selectNumber } from './requests/selection.js'
 import { shareSong } from './cards/share.js'
-
-const scenes: Scene[] = ['group', 'c2c']
+import { tools } from './tools/index.js'
 
 export default definePlugin<Config>({
   name: 'music',
@@ -18,6 +17,7 @@ export default definePlugin<Config>({
   depends: { [CORE_COMMANDS_SERVICE]: '*' },
   defaultConfig: defaults,
   configSchema,
+  tools,
   hooks: { onInstall: install },
   cron: { sweep: { cron: '* * * * *', handler: sweep } },
   commands: {

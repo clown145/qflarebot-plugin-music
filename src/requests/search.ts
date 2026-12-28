@@ -2,7 +2,7 @@ import {
   CORE_COMMANDS_SERVICE, type ButtonHandler, type CommandInput,
   type CoreCommandsService, type EventInput, type PluginContext,
 } from '@qqbot/sdk'
-import { pageSize, type Config } from '../config.js'
+import { MAX_QUERY_LENGTH, pageSize, type Config } from '../config.js'
 import { bytes, MAX_BYTES, md, prefill, sendMarkdown } from '../markdown.js'
 import { SearchError, searchSongs, SONG_ID } from '../netease.js'
 import { commandPrefix, listMessage } from './list.js'
@@ -83,7 +83,7 @@ export async function requestSong(input: CommandInput<Config>) {
     if (args.length !== 2 || !SONG_ID.test(id)) return md('请在「点歌 id」后填写有效的网易云歌曲 ID，例如「点歌 id 3411268312」。')
     return play(session, id, ctx.logger)
   }
-  if (Array.from(argText).length > 120) return md('搜索词太长，请缩短到 120 字以内。')
+  if (Array.from(argText).length > MAX_QUERY_LENGTH) return md(`搜索词太长，请缩短到 ${MAX_QUERY_LENGTH} 字以内。`)
   return showPage(input, { query: argText, number: 1, size: pageSize(ctx.config) })
 }
 

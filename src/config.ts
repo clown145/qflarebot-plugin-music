@@ -1,11 +1,13 @@
-import type { JsonSchema } from '@qqbot/sdk'
+import type { JsonSchema, Scene } from '@qqbot/sdk'
 
 export interface Config {
   pageSize: number
 }
 
 export const defaults: Config = { pageSize: 5 }
+export const scenes: Scene[] = ['group', 'c2c']
 export const LIST_SECONDS = 60
+export const MAX_QUERY_LENGTH = 120
 
 const size = {
   type: 'integer', title: '每页歌曲数',

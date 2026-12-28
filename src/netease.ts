@@ -22,7 +22,14 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+// 每次请求保留自己的超时，工具被取消或到达调用方的截止时间时也要停止。
+function requestSignal(parent?: AbortSignal, timeout = TIMEOUT_MS) {
+  const signal = AbortSignal.timeout(timeout)
+  return parent ? AbortSignal.any([parent, signal]) : signal
+}
+
 async function request(url: string, signal: AbortSignal): Promise<Response> {
+  signal.throwIfAborted()
   try {
     return await fetch(url, {
       method: 'GET',
@@ -53,8 +60,8 @@ function checkCode(data: Record<string, unknown>) {
   return data
 }
 
-async function api(path: string) {
-  const response = await request(`${MUSIC}/api/${path}`, AbortSignal.timeout(TIMEOUT_MS))
+async function api(path: string, signal?: AbortSignal) {
+  const response = await request(`${MUSIC}/api/${path}`, requestSignal(signal))
   return checkCode(record(await readJson(response)))
 }
 
@@ -117,10 +124,11 @@ interface SearchInput {
   limit: number
   offset: number
   logger?: SearchLogger
+  signal?: AbortSignal
 }
 
-export async function searchSongs(query: string, limit: number, offset: number, logger?: SearchLogger) {
-  const input = { query, limit, offset, logger }
+export async function searchSongs(query: string, limit: number, offset: number, logger?: SearchLogger, signal?: AbortSignal) {
+  const input = { query, limit, offset, logger, signal }
   const { songs, full, total } = await searchPage(input)
   const nextOffset = offset + limit
   if (!full) return { songs, hasNext: false }
@@ -128,8 +136,24 @@ export async function searchSongs(query: string, limit: number, offset: number, 
 
   // 满页时 songCount 可能低估总数。只按原页长探测一次，失败或重复末页都保留本页。
   const next = await searchOnce({ ...input, offset: nextOffset }, 'probe').catch(() => null)
+  signal?.throwIfAborted()
   const current = new Set(songs.map(song => song.id))
   return { songs, hasNext: next?.songs.some(song => !current.has(song.id)) ?? false }
+}
+
+function waitForRetry(signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel)
+      resolve()
+    }, SEARCH_RETRY_MS)
+    function cancel() {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
+  })
 }
 
 async function searchPage(input: SearchInput) {
@@ -137,8 +161,9 @@ async function searchPage(input: SearchInput) {
   if (first) return first
 
   input.logger?.debug('网易云搜索要求验证，准备重试一次', { code: -462, delayMs: SEARCH_RETRY_MS })
-  await new Promise<void>(resolve => setTimeout(resolve, SEARCH_RETRY_MS))
+  await waitForRetry(input.signal)
   const retry = await searchOnce(input).catch((error: unknown) => {
+    input.signal?.throwIfAborted()
     const reason = error instanceof SearchError ? error.message : '网易云搜索请求失败'
     throw new SearchError(`网易云要求验证（-462），自动重试 1 次后仍失败。\n${reason}`)
   })
@@ -147,10 +172,10 @@ async function searchPage(input: SearchInput) {
 }
 
 // 仅业务码 -462 返回 null，正常空页和其他错误都不重试。
-async function searchOnce({ query, limit, offset, logger }: SearchInput, mode: 'page' | 'probe' = 'page') {
+async function searchOnce({ query, limit, offset, logger, signal: parent }: SearchInput, mode: 'page' | 'probe' = 'page') {
   // cloudsearch 的 offset 必须与每页请求量对齐，多取一首会导致跨页重复。
   const params = new URLSearchParams({ s: query, type: '1', offset: String(offset), limit: String(limit) })
-  const signal = AbortSignal.timeout(mode === 'probe' ? PROBE_TIMEOUT_MS : TIMEOUT_MS)
+  const signal = requestSignal(parent, mode === 'probe' ? PROBE_TIMEOUT_MS : TIMEOUT_MS)
   const label = mode === 'probe' ? '网易云下一页探测' : '网易云搜索'
   let response: Response | undefined
   let data: Record<string, unknown>
@@ -158,6 +183,7 @@ async function searchOnce({ query, limit, offset, logger }: SearchInput, mode: '
     response = await request(`${MUSIC}/api/cloudsearch/pc?${params}`, signal)
     data = record(await readJson(response))
   } catch {
+    parent?.throwIfAborted()
     logger?.debug(`${label}请求失败`, {
       limit, offset, status: response?.status, contentType: response?.headers.get('content-type'),
       reason: signal.aborted ? '超时' : response ? '响应不可用' : '网络错误',
@@ -187,27 +213,27 @@ async function searchOnce({ query, limit, offset, logger }: SearchInput, mode: '
   return { songs: page, full: (items?.length ?? 0) >= limit, total }
 }
 
-export async function songDetail(id: string): Promise<Song | undefined> {
+export async function songDetail(id: string, signal?: AbortSignal): Promise<Song | undefined> {
   if (!SONG_ID.test(id)) return
-  const { songs } = await api(`song/detail?id=${id}&ids=[${id}]`)
+  const { songs } = await api(`song/detail?id=${id}&ids=[${id}]`, signal)
   if (Array.isArray(songs)) return songs.map(songMetadata).find(song => song?.id === id)
 }
 
-export async function lyrics(id: string): Promise<string | undefined> {
+export async function lyrics(id: string, signal?: AbortSignal): Promise<string | undefined> {
   if (!SONG_ID.test(id)) return
-  const { lrc } = await api(`song/lyric?id=${id}&lv=-1&kv=-1&tv=-1`)
+  const { lrc } = await api(`song/lyric?id=${id}&lv=-1&kv=-1&tv=-1`, signal)
   return text(record(lrc).lyric) || undefined
 }
 
-export async function hotComments(id: string): Promise<string[]> {
+export async function hotComments(id: string, signal?: AbortSignal) {
   if (!SONG_ID.test(id)) return []
-  const data = await api(`v1/resource/comments/R_SO_4_${id}?offset=0&limit=1`)
+  const data = await api(`v1/resource/comments/R_SO_4_${id}?offset=0&limit=1`, signal)
   if (!Array.isArray(data.hotComments)) return []
   return data.hotComments.flatMap(value => {
     const comment = record(value)
     const content = text(comment.content)
     const author = text(record(comment.user).nickname)
-    return content ? [author ? `${content} —— ${author}` : content] : []
+    return content ? [{ content, author }] : []
   }).slice(0, 5)
 }
 
@@ -238,9 +264,9 @@ export class AudioError extends Error {
   }
 }
 
-export async function audioUrl(id: string): Promise<string | undefined> {
+export async function audioUrl(id: string, parent?: AbortSignal): Promise<string | undefined> {
   if (!SONG_ID.test(id)) return
-  const signal = AbortSignal.timeout(TIMEOUT_MS)
+  const signal = requestSignal(parent)
   const endpoint = `${METING}?server=netease&type=song&id=${id}`
   const response = await request(endpoint, signal)
   const data = await readJson(response).catch(() => {

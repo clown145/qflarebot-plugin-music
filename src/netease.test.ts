@@ -168,7 +168,7 @@ describe('网易云歌曲数据', () => {
     request.mockResolvedValueOnce(Response.json({ code: 200, hotComments: [
       { content: ' ' }, { content: '好听', user: { nickname: '听众' } },
     ] }))
-    expect(await hotComments(id)).toEqual(['好听 —— 听众'])
+    expect(await hotComments(id)).toEqual([{ content: '好听', author: '听众' }])
   })
 })
 

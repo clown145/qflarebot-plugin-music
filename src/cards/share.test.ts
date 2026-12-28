@@ -151,8 +151,11 @@ describe('卡片附加信息', () => {
   })
 
   it('热评内容不能插入预填指令', async () => {
-    vi.spyOn(music, 'hotComments').mockResolvedValue(['<qqbot-cmd-input text="xxx" />'])
+    vi.spyOn(music, 'hotComments').mockResolvedValue([
+      { content: '<qqbot-cmd-input text="xxx" />', author: '听众' },
+      { content: '没留名字', author: '' },
+    ])
     const { session } = await runButton(plugin, 'music_comments', id)
-    expect(session.replies[0]).toMatchObject({ markdown: { content: expect.not.stringContaining('<qqbot-') } })
+    expect(session.replies).toEqual([{ markdown: { content: '## 热评\n\n＜qqbot-cmd-input text="xxx" /＞ —— 听众\n\n没留名字' } }])
   })
 })

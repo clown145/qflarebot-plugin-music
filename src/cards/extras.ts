@@ -1,15 +1,7 @@
 import type { ButtonHandler } from '@qqbot/sdk'
 import { bytes, markdownText, MAX_BYTES, md } from '../markdown.js'
+import { lyricLines } from '../lyrics.js'
 import { hotComments, lyrics, SONG_ID } from '../netease.js'
-
-// 只剥离 LRC 时间轴和常见元数据，保留 [合] 等歌词正文。
-const lrcPrefix = /^(?:\[(?:\d+:\d{2}(?:[.:]\d+)?|(?:ar|ti|al|by|offset|length|re|ve|au|tool):[^\]]*)\]\s*)+/i
-
-function lyricLines(lrc: string): string[] {
-  return lrc.split(/\r?\n/)
-    .map(line => line.trim().replace(lrcPrefix, ''))
-    .filter(Boolean)
-}
 
 export function extra(kind: '歌词' | '热评'): ButtonHandler {
   return async ({ interaction, buttonData: id }) => {
@@ -17,7 +9,9 @@ export function extra(kind: '歌词' | '热评'): ButtonHandler {
     await interaction.ack(0)
     let lines: string[]
     try {
-      lines = kind === '歌词' ? lyricLines((await lyrics(id)) ?? '') : await hotComments(id)
+      lines = kind === '歌词'
+        ? lyricLines(await lyrics(id))
+        : (await hotComments(id)).map(({ content, author }) => author ? `${content} —— ${author}` : content)
     } catch {
       return md(`暂时无法获取${kind}，请稍后再试。`)
     }
