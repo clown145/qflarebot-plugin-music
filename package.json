@@ -1,6 +1,6 @@
 {
   "name": "qflarebot-plugin-music",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "网易云点歌、语音播放和分享卡片解析",
   "license": "MIT",
   "type": "module",
