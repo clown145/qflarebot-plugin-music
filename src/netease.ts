@@ -253,8 +253,9 @@ function isRedirector(url: URL, id: string): boolean {
   if (url.origin === MUSIC && url.pathname === '/song/media/outer/url') {
     return ids[0] === id || ids[0] === `${id}.mp3`
   }
+  const types = url.searchParams.getAll('type')
   return url.origin === 'https://api.qijieya.cn' && /^\/meting\/?$/.test(url.pathname)
-    && url.searchParams.get('type') === 'url' && ids[0] === id
+    && types.length === 1 && types[0] === 'url' && ids[0] === id
     && url.searchParams.getAll('server').every(server => server === 'netease')
 }
 
@@ -264,13 +265,9 @@ export class AudioError extends Error {
   }
 }
 
-export async function audioUrl(id: string, parent?: AbortSignal): Promise<string | undefined> {
-  if (!SONG_ID.test(id)) return
-  const signal = requestSignal(parent)
-  const endpoint = `${METING}?server=netease&type=song&id=${id}`
-  const response = await request(endpoint, signal)
+async function audioFromJson(response: Response, endpoint: string, id: string): Promise<URL | undefined> {
   const data = await readJson(response).catch(() => {
-    throw new AudioError(response.ok ? 'invalid' : 'service', response.status)
+    throw new AudioError('invalid', response.status)
   })
   if (Array.isArray(data) && !data.length) return
   const song = record(Array.isArray(data) ? data[0] : data)
@@ -280,16 +277,30 @@ export async function audioUrl(id: string, parent?: AbortSignal): Promise<string
     if (actual !== id) throw new AudioError('mismatch')
   }
   if (song.url === null || (typeof song.url === 'string' && !song.url.trim())) return
-  let url = parseUrl(text(song.url), endpoint)
+  const url = parseUrl(text(song.url), endpoint)
   if (!url || (!isMediaUrl(url) && !isRedirector(url, id))) throw new AudioError('invalid')
-  // 只解析中间服务的跳转。保留签名查询串，到达媒体域名后不再请求。
-  for (let hop = 0; url; hop++) {
-    if (isMediaUrl(url)) return url.href
-    if (hop >= 2 || !isRedirector(url, id)) return
+  return url
+}
+
+export async function audioUrl(id: string, parent?: AbortSignal): Promise<string | undefined> {
+  if (!SONG_ID.test(id)) return
+  const signal = requestSignal(parent)
+  let url = new URL(`${METING}?server=netease&type=url&id=${id}`)
+  for (let hop = 0; hop < 2; hop++) {
     const response = await request(url.href, signal)
-    void response.body?.cancel().catch(() => {})
-    if (response.status >= 400) throw new AudioError('service', response.status)
-    if (![301, 302, 303, 307, 308].includes(response.status)) return
-    url = parseUrl(response.headers.get('location') ?? '', url.href)
+    let target: URL | undefined
+    if (hop === 0 && response.status === 200) {
+      target = await audioFromJson(response, url.href, id)
+    } else {
+      // Meting 的跳转正文可能混有 PHP 警告，只读 Location。
+      void response.body?.cancel().catch(() => {})
+      if (response.status >= 400) throw new AudioError('service', response.status)
+      if (![301, 302, 303, 307, 308].includes(response.status)) return
+      target = parseUrl(response.headers.get('location') ?? '', url.href)
+    }
+    if (!target) return
+    if (isMediaUrl(target)) return target.href
+    if (!isRedirector(target, id)) return
+    url = target
   }
 }

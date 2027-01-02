@@ -3,7 +3,8 @@ import { audioUrl, hotComments, lyrics, searchSongs, songDetail } from './neteas
 
 const id = '3411268312'
 const media = 'https://m801.music.126.net/song.mp3?token=a%2Fb%2Bc%3D&from=share'
-const redirector = `https://api.qijieya.cn/meting/?server=netease&type=url&id=${id}&auth=a%2Bb`
+const endpoint = `https://api.qijieya.cn/meting/?server=netease&type=url&id=${id}`
+const redirector = `${endpoint}&auth=a%2Bb`
 const request = vi.fn<typeof fetch>()
 
 beforeEach(() => { vi.stubGlobal('fetch', request.mockReset()) })
@@ -230,22 +231,27 @@ describe('搜索末页', () => {
 })
 
 describe('音频直链', () => {
-  it('已返回媒体链接时直接使用，不请求音频', async () => {
+  it('直接请求 type=url，只读跳转头，忽略正文中的 PHP 警告', async () => {
+    const response = new Response('<br />\n<b>Deprecated</b>: Creation of dynamic property', {
+      status: 302, headers: { Location: media, 'Content-Type': 'application/json' },
+    })
+    request.mockResolvedValueOnce(response)
+    expect(await audioUrl(id)).toBe(media)
+    expect(request).toHaveBeenCalledExactlyOnceWith(endpoint, expect.objectContaining({ method: 'GET', redirect: 'manual' }))
+  })
+
+  it('兼容直接返回音频链接的 JSON，不请求音频', async () => {
     request.mockResolvedValueOnce(Response.json([{ url: media }]))
     expect(await audioUrl(id)).toBe(media)
-    expect(request).toHaveBeenCalledExactlyOnceWith(
-      `https://api.qijieya.cn/meting/?server=netease&type=song&id=${id}`,
-      expect.objectContaining({ redirect: 'manual' }),
-    )
+    expect(request).toHaveBeenCalledOnce()
   })
 
   it('共用一次超时预算解析受信任的跳转，保留签名参数', async () => {
     const outer = `https://music.163.com/song/media/outer/url?id=${id}.mp3`
-    request.mockResolvedValueOnce(Response.json([{ url: redirector }]))
-      .mockResolvedValueOnce(Response.redirect(outer))
+    request.mockResolvedValueOnce(Response.redirect(outer))
       .mockResolvedValueOnce(Response.redirect(media))
     expect(await audioUrl(id)).toBe(media)
-    expect(request.mock.calls.slice(1).map(([url]) => url)).toEqual([redirector, outer])
+    expect(request.mock.calls.map(([url]) => url)).toEqual([endpoint, outer])
     const signal = request.mock.calls[0]![1]?.signal
     expect(signal).toBeInstanceOf(AbortSignal)
     for (const [, init] of request.mock.calls) {
@@ -261,15 +267,28 @@ describe('音频直链', () => {
     'https://music.163.com/song/media/outer/url?id=42',
     `${redirector}&id=42`,
     `${redirector}&server=other`,
+    `${redirector}&type=song`,
   ])('不请求或返回异常的跳转目标 %s', async target => {
-    request.mockResolvedValueOnce(Response.json([{ url: redirector }]))
-      .mockResolvedValueOnce(Response.redirect(target))
+    request.mockResolvedValueOnce(Response.redirect(target))
+    expect(await audioUrl(id)).toBeUndefined()
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('缺少 Location 时不从正文提取链接', async () => {
+    request.mockResolvedValueOnce(new Response(media, { status: 302 }))
+    expect(await audioUrl(id)).toBeUndefined()
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('最多请求两次，遇到循环跳转停止', async () => {
+    request.mockResolvedValueOnce(Response.redirect(redirector))
+      .mockResolvedValueOnce(Response.redirect(endpoint))
     expect(await audioUrl(id)).toBeUndefined()
     expect(request).toHaveBeenCalledTimes(2)
   })
 
   it('网络错误不向上层泄露带签名的 URL', async () => {
-    request.mockResolvedValueOnce(Response.json([{ url: redirector }]))
+    request.mockResolvedValueOnce(Response.redirect(redirector))
       .mockRejectedValueOnce(new Error(redirector))
     await expect(audioUrl(id)).rejects.toThrow(/^音乐服务请求失败$/)
   })

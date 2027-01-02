@@ -29,7 +29,7 @@ describe('点歌音源诊断', () => {
   })
 
   it('网络失败时不记录或转发异常里的签名链接', async () => {
-    request.mockResolvedValueOnce(Response.json([{ url: redirect }])).mockRejectedValueOnce(new Error(redirect))
+    request.mockResolvedValueOnce(Response.redirect(redirect)).mockRejectedValueOnce(new Error(redirect))
     const warn = vi.fn()
     expect(await play(createMockSession(), id, { warn })).toEqual({
       markdown: { content: '连接音源服务失败，请稍后再试。' },
@@ -38,7 +38,7 @@ describe('点歌音源诊断', () => {
   })
 
   it.each(['查询', '跳转'])('%s失败时只记录 HTTP 状态与失败类型', async stage => {
-    if (stage === '跳转') request.mockResolvedValueOnce(Response.json([{ url: redirect }]))
+    if (stage === '跳转') request.mockResolvedValueOnce(Response.redirect(redirect))
     request.mockResolvedValueOnce(new Response(media, { status: 503 }))
     const warn = vi.fn()
     expect(await play(createMockSession(), id, { warn })).toEqual({
@@ -48,7 +48,7 @@ describe('点歌音源诊断', () => {
   })
 
   it('语音发送异常时不暴露签名链接，也不重发', async () => {
-    request.mockResolvedValueOnce(Response.json([{ id, url: media }]))
+    request.mockResolvedValueOnce(Response.redirect(media))
     const session = createMockSession()
     const reply = vi.spyOn(session, 'reply').mockRejectedValueOnce(new Error(media))
     const warn = vi.fn()
@@ -58,7 +58,7 @@ describe('点歌音源诊断', () => {
   })
 
   it('直链有效时原样发送语音，QQ 拒收与音源失败分开提示', async () => {
-    request.mockResolvedValueOnce(Response.json([{ id, url: media }]))
+    request.mockResolvedValueOnce(Response.redirect(media))
     const session = createMockSession()
     const reply = vi.spyOn(session, 'reply').mockResolvedValueOnce({
       ok: false, status: 403, code: 17, error: media, raw: null,
